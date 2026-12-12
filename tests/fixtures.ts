@@ -77,7 +77,29 @@ export const replies: Record<string, unknown> = {
       launch: "steam://rungameid/730",
     },
   ],
-  startup_apps: [],
+  startup_apps: [
+    {
+      name: "SampleUpdater",
+      command: "C:\\Tools\\updater.exe --silent",
+      enabled: false,
+      machine: false,
+      approval: {
+        Reg: { hive: "Hkcu", path: "Software\\Microsoft\\Windows\\CurrentVersion\\Run", name: "SampleUpdater" },
+      },
+      undo: 7,
+    },
+  ],
+  startup_folder_apps: [
+    {
+      name: "SampleGame.lnk",
+      path: "C:\\Users\\test\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\SampleGame.lnk",
+      size: 712,
+      machine: false,
+      toggleable: true,
+      enabled: true,
+      undo: null,
+    },
+  ],
   processes: [{ pid: 4100, name: "game.exe", cpu: 12.5, memory: 2147483648, started: 1, protected: false }],
   bench_list: [],
   history: [

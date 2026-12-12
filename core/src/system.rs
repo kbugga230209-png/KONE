@@ -168,6 +168,58 @@ pub fn startup_apps(_: &dyn System) -> Result<Vec<StartupApp>> {
     bail!("Startup apps are only available on Windows")
 }
 
+/// Largest Startup-folder file KONE will copy into its journal. Real shortcuts
+/// are a few hundred bytes; anything bigger is listed but cannot be toggled.
+pub const STARTUP_MAX_BYTES: u64 = 64 * 1024;
+
+#[derive(Serialize)]
+pub struct StartupFolderEntry {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    /// In the all-users Startup folder, which needs administrator to change.
+    pub machine: bool,
+    /// False when the file is too large to back up into the journal.
+    pub toggleable: bool,
+}
+
+/// The two Startup folders. Falls back to the standard locations when the
+/// environment variables are missing (they exist on every Windows install).
+pub fn startup_folder_dirs() -> (std::path::PathBuf, std::path::PathBuf) {
+    let var = |k: &str, d: &str| std::path::PathBuf::from(std::env::var(k).unwrap_or_else(|_| d.into()));
+    (
+        var("APPDATA", "").join(r"Microsoft\Windows\Start Menu\Programs\Startup"),
+        var("ProgramData", r"C:\ProgramData").join(r"Microsoft\Windows\Start Menu\Programs\Startup"),
+    )
+}
+
+/// Files in the given Startup folders that Windows will run at sign-in.
+/// `desktop.ini` is Explorer bookkeeping, not a startup entry.
+pub fn startup_folder_entries(user: &std::path::Path, common: &std::path::Path) -> Vec<StartupFolderEntry> {
+    let mut out = Vec::new();
+    for (dir, machine) in [(user, false), (common, true)] {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let Ok(kind) = e.file_type() else { continue };
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !kind.is_file() || name.eq_ignore_ascii_case("desktop.ini") {
+                continue;
+            }
+            let Ok(meta) = e.metadata() else { continue };
+            let size = meta.len();
+            out.push(StartupFolderEntry {
+                name,
+                path: e.path().display().to_string(),
+                size,
+                machine,
+                toggleable: size <= STARTUP_MAX_BYTES,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
 #[derive(Serialize, Default)]
 pub struct TempReport {
     pub files: u64,
@@ -294,6 +346,26 @@ mod tests {
         let r = clean_temp(&temp, Duration::ZERO, true);
         assert_eq!((r.files, r.bytes), (1, 4));
         assert!(outside.join("keep").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn startup_folder_listing_ignores_desktop_ini_and_flags_large_files() {
+        let root = std::env::temp_dir().join(format!("kone-startup-{}", std::process::id()));
+        let (user, common) = (root.join("user"), root.join("common"));
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&common).unwrap();
+        std::fs::write(user.join("game.lnk"), b"lnk").unwrap();
+        std::fs::write(user.join("desktop.ini"), b"x").unwrap();
+        std::fs::write(common.join("Updater.url"), b"http://x").unwrap();
+        std::fs::write(user.join("big.exe"), vec![0u8; STARTUP_MAX_BYTES as usize + 1]).unwrap();
+        let entries = startup_folder_entries(&user, &common);
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        let get = |n: &str| entries.iter().find(|e| e.name == n).unwrap();
+        assert!(get("game.lnk").toggleable);
+        assert!(!get("game.lnk").machine);
+        assert!(get("Updater.url").machine);
+        assert!(!get("big.exe").toggleable);
         std::fs::remove_dir_all(root).unwrap();
     }
 

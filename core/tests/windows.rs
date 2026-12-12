@@ -42,8 +42,30 @@ fn every_change_applies_and_restores() {
     let startup = system::startup_approval(Hive::Hkcu, false, "kone-test");
     round_trip(&journal, "startup", vec![(startup, system::startup_value(false))]);
 
+    let file = std::env::temp_dir().join("kone-startup-test.lnk");
+    std::fs::write(&file, b"kone-backup-bytes").unwrap();
+    round_trip(
+        &journal,
+        "file",
+        vec![(
+            Target::File {
+                path: file.display().to_string(),
+            },
+            Value::Absent,
+        )],
+    );
+    let _ = std::fs::remove_file(&file);
+
     let adapters = net::adapters().unwrap();
-    let up = adapters.as_array().unwrap().iter().find(|a| a["status"] == "Up");
+    println!("adapters: {adapters}");
+    let list = adapters.as_array().unwrap();
+    // Prefer an adapter with a gateway: some virtual adapters report "Up" but
+    // expose no IPv4 DNS configuration, which Set-DnsClientServerAddress
+    // rejects outright.
+    let up = list
+        .iter()
+        .find(|a| a["status"] == "Up" && a["gateway"].is_string())
+        .or_else(|| list.iter().find(|a| a["status"] == "Up"));
     match up.and_then(|a| a["guid"].as_str()) {
         Some(guid) if is_admin() => round_trip(
             &journal,
@@ -58,6 +80,8 @@ fn every_change_applies_and_restores() {
 fn read_only_queries_work() {
     assert!(Windows.build() >= 10240);
     system::startup_apps(&Windows).unwrap();
+    let (user, common) = system::startup_folder_dirs();
+    println!("startup folder: {:?}", system::startup_folder_entries(&user, &common));
     println!("gpus: {}", system::gpus().unwrap());
     println!("gpu usage: {:?}", system::gpu_usage());
     println!("adapters: {}", net::adapters().unwrap());

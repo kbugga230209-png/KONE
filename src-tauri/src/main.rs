@@ -279,8 +279,97 @@ fn restore_point(app: State<App>) -> Res<()> {
 }
 
 #[tauri::command(async)]
-fn startup_apps() -> Res<Vec<system::StartupApp>> {
-    system::startup_apps(&os()).map_err(err)
+fn startup_apps(app: State<App>) -> Res<Vec<Json>> {
+    let apps = system::startup_apps(&os()).map_err(err)?;
+    let ops = app.journal()?.operations().map_err(err)?;
+    Ok(apps
+        .into_iter()
+        .map(|a| {
+            // The journal entry that would undo this entry's last toggle.
+            let undo = ops
+                .iter()
+                .find(|o| active(&o.status) && o.changes.iter().any(|c| c.target == a.approval))
+                .map(|o| o.id);
+            json!({"name": a.name, "command": a.command, "enabled": a.enabled,
+                   "machine": a.machine, "approval": a.approval, "undo": undo})
+        })
+        .collect())
+}
+
+/// Both Startup folders, plus entries KONE disabled (their file lives in the
+/// journal until the change is undone).
+#[tauri::command(async)]
+fn startup_folder_apps(app: State<App>) -> Res<Vec<Json>> {
+    let (user, common) = system::startup_folder_dirs();
+    let listed = system::startup_folder_entries(&user, &common);
+    let ops = app.journal()?.operations().map_err(err)?;
+    let mut out: Vec<Json> = listed
+        .iter()
+        .map(|e| {
+            let undo = ops
+                .iter()
+                .find(|o| {
+                    active(&o.status)
+                        && o.key == "startup_folder"
+                        && o.changes.iter().any(|c| {
+                            matches!(&c.target, Target::File { path } if *path == e.path)
+                                && c.after == Value::Absent
+                        })
+                })
+                .map(|o| o.id);
+            json!({"name": e.name.clone(), "path": e.path.clone(), "size": e.size,
+                   "machine": e.machine, "toggleable": e.toggleable,
+                   "enabled": true, "undo": undo})
+        })
+        .collect();
+    let present: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
+    let mut gone: Vec<&str> = Vec::new();
+    for o in ops
+        .iter()
+        .filter(|o| active(&o.status) && o.key == "startup_folder")
+    {
+        for c in &o.changes {
+            let Target::File { path } = &c.target else { continue };
+            if c.after != Value::Absent || present.contains(&path.as_str()) || gone.contains(&path.as_str()) {
+                continue;
+            }
+            gone.push(path);
+            let name = std::path::Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone());
+            out.push(json!({"name": name, "path": path.clone(), "size": 0,
+                           "machine": std::path::Path::new(path).starts_with(&common),
+                           "toggleable": true, "enabled": false, "undo": o.id}));
+        }
+    }
+    Ok(out)
+}
+
+/// Removes a Startup-folder file after the journal has copied its bytes.
+/// Only paths from a fresh listing may be written, never arbitrary input.
+#[tauri::command(async)]
+fn disable_startup_folder(app: State<App>, path: String) -> Res<()> {
+    let (user, common) = system::startup_folder_dirs();
+    let item = system::startup_folder_entries(&user, &common)
+        .into_iter()
+        .find(|e| e.path == path)
+        .ok_or("Startup entry not found")?;
+    if !item.toggleable {
+        return Err("This file is too large to back up into the journal.".into());
+    }
+    if item.machine && !is_admin() {
+        return Err("This entry applies to all users and needs administrator.".into());
+    }
+    app.journal()?
+        .apply(
+            &os(),
+            "startup_folder",
+            &format!("Disable startup entry {}", item.name),
+            vec![(Target::File { path: item.path }, Value::Absent)],
+        )
+        .map(drop)
+        .map_err(err)
 }
 
 #[tauri::command(async)]
@@ -639,6 +728,8 @@ fn main() {
             restore_point,
             startup_apps,
             set_startup,
+            startup_folder_apps,
+            disable_startup_folder,
             list_games,
             add_game,
             apply_profile,

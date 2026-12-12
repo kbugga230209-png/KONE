@@ -37,6 +37,11 @@ pub enum Target {
     Dns {
         guid: String,
     },
+    /// A file KONE may remove (for example a Startup-folder shortcut).
+    /// Reading returns its bytes; restoring `Value::Absent` deletes it.
+    File {
+        path: String,
+    },
 }
 
 pub fn reg(hive: Hive, path: &str, name: &str) -> Target {

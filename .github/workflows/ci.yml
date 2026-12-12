@@ -38,7 +38,13 @@ jobs:
           fi
           git diff -- Cargo.lock > lock.diff
           bash .github/report.sh lock.diff "Cargo.lock refresh: apply this diff to the repo" notice
-      - run: cargo fmt --all --check
+      - name: cargo fmt
+        shell: bash
+        run: cargo fmt --all --check 2>&1 | tee fmt.log
+      - name: Report fmt failure
+        if: failure()
+        shell: bash
+        run: bash .github/report.sh fmt.log "cargo fmt"
       - name: cargo clippy
         shell: bash
         run: cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tee clippy.log
