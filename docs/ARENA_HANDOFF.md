@@ -2,8 +2,8 @@
 
 Written 2026-12-12 by the Arena continuation agent, after reading every source file in the
 repository and running every test that this environment allows. Nothing here is assumed: each
-claim says how it was verified. The persistent per-milestone record lives in
-[DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md).
+claim says how it was verified. Updated as milestones completed the same day (§5, §6, §10).
+The persistent per-milestone record lives in [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md).
 
 ## 1. Repository architecture
 
@@ -64,35 +64,54 @@ simulated FPS/optimization data anywhere in the codebase (verified by reading al
 - **Frontend** — all 9 screens render real command replies; confirm-before-apply enforced by
   test; shared Actions (dialog/busy/toast) system.
 - **Frontend test suite** — 2 tests in `tests/app.test.tsx` against fixture replies.
+- **Startup-folder changes through the journal** — `Target::File` (backup → remove → verify →
+  undo), listing with a 64 KB backup cap, disable/enable commands with listing-based path
+  validation, Processes panel, per-entry Undo for Run-key toggles; verified by a unit test, the
+  UI test and the Windows round-trip test on CI.
 - **Docs** — ARCHITECTURE, ROADMAP, HONE_RESEARCH, CONTRIBUTING, SECURITY, README.
 - **CI/release workflows** — present and structurally complete (see §6 for pass/fail).
 
 ## 4. Incomplete modules
 
-- **Startup folder entries** — only Run-key (`...\CurrentVersion\Run`) startup apps are listed;
-  Startup-folder shortcuts and scheduled tasks are not (admitted in `system.rs` doc comment and
-  ROADMAP). Not started.
+- **Scheduled-task startup entries** — Run keys and Startup-folder files are covered now;
+  scheduled tasks are not (ROADMAP).
 - **IPv6 DNS** — `Target::Dns` reads/writes the IPv4 `NameServer` value only (ROADMAP).
 - **Adapter-level settings** (power saving, interrupt moderation) — not started (ROADMAP).
 - **Game detection beyond Steam/Epic/Roblox/Minecraft/VALORANT** — GOG, EA, Ubisoft, Rockstar
   not started (ROADMAP).
 - **PresentMon bundling / one-click capture** — CSV import exists; capture does not (ROADMAP).
 - **Code-signed installer** — not started; SmartScreen warns by design (README).
-- **Per-entry undo in the Processes page** — startup toggles are journaled and undoable in
-  Restore Center, but the Processes list itself offers no Undo button (Optimizations does).
-- **docs/DEVELOPMENT_STATUS.md** — linked from README but missing until this handoff created it.
+- ~~docs/DEVELOPMENT_STATUS.md~~ — created by this handoff; README link works again.
+- ~~Per-entry undo in the Processes page~~ — done: Run-key toggles and Startup-folder entries
+  both show Undo/Enable from their journal op.
+- ~~Startup folder entries~~ — done (see §10): `Target::File` through the journal, listing and
+  disable/enable commands, Processes panel, Windows round-trip on CI.
 
-## 5. Broken functionality
+## 5. Broken functionality (as found, and current state)
 
-- **CI is red on `main`** (run 48954833847, commit `a78cf9b`): `cargo clippy … -D warnings`
-  fails in the windows job, and `cargo audit` fails in the audit job. The frontend job passes.
-  The clippy lint and the audit advisory could not be read: job-log downloads go through hosts
-  this environment cannot reach. Fix step 1 of §10 makes those failures readable as annotations.
+At handoff, CI on `main` (run 48954833847, commit `a78cf9b`) was red in two jobs — clippy
+`-D warnings` in the windows job, `cargo audit` in the audit job — and the job logs were
+unreadable from outside the runner (log downloads go through blocked hosts). Both root causes
+are now identified and fixed on this branch:
+
+1. `clippy::useless_conversion` in `core/src/win.rs` (`b.clone().into()` → `b.clone()`), plus
+   later `unnecessary_sort_by` and a missing `Debug` derive found as the pipeline advanced;
+2. `libsqlite3-sys 0.30.1` (RUSTSEC-2026-0459) — fixed by rusqlite 0.43 → libsqlite3-sys
+   0.40.0 with the CI-resolved `Cargo.lock`;
+3. two latent test/runtime bugs the first real test run exposed: `net::adapters()` crashed on
+   adapters without IPv4 interface configuration (this would also have errored the Overview
+   and Network screens), and the DNS round-trip picked a virtual adapter that cannot take DNS
+   writes.
+
+All three CI jobs are green on this branch (run 48962029670, all steps in §6).
+
 - **Ten open Dependabot PRs** (actions v4→v7, eslint 10, TypeScript 7, sysinfo 0.40, rusqlite
-  0.43, winreg 0.56, windows-sys 0.61 …) are all red for the same underlying reasons. They are
-  major-version bumps; merging them requires the CI to be green first plus manual verification.
-- No broken *product* functionality was identified by reading the code; nothing has yet been
-  exercised on a physical Windows 10/11 PC by this project (only by GitHub's Windows runner).
+  0.43, winreg 0.56, windows-sys 0.61 …) were red only because of the shared root causes above.
+  They are still major-version bumps and should be merged one at a time with full CI and manual
+  verification — the rusqlite one has effectively been applied by hand as part of the audit fix.
+- No broken *product* functionality was identified beyond the adapter-listing bug above;
+  nothing has yet been exercised on a physical Windows 10/11 PC by this project (only by
+  GitHub's Windows runner).
 
 ## 6. Build and test results (2026-12-12)
 
@@ -112,13 +131,22 @@ Run on GitHub Actions for commit `a78cf9b` (branch `main`):
 |---|---|
 | frontend (format, lint, test, build, npm audit) | ✅ success |
 | windows (fmt, clippy, tests, round-trip, tauri build, smoke) | ❌ failed at `cargo clippy -D warnings`; all later steps skipped |
-| audit (`cargo audit`) | ❌ failed (advisory unknown — see §5) |
+| audit (`cargo audit`) | ❌ failed (RUSTSEC-2026-0459, see §5) |
+
+Run on GitHub Actions for this branch, run `48962029670` — **all green**:
+
+| Job | Result |
+|---|---|
+| frontend | ✅ format, lint, test (2/2), build, npm audit |
+| windows | ✅ fmt · clippy `-D warnings` · `cargo test --workspace` (16 unit tests + read-only Windows queries) · ignored round-trip test (every tweak applied and restored, GPU preference, startup approval, **file backup/restore**, DNS change) · `npx tauri build` (NSIS installer) · 15 s smoke start · artifact upload |
+| audit | ✅ `cargo audit` after the rusqlite 0.43 bump |
 
 **Not run, and why:** `cargo fmt/clippy/test` cannot run in this sandbox — there is no Rust
 toolchain, and rustup/crates.io hosts are network-blocked (verified: connection refused).
 All Rust verification therefore goes through GitHub Actions, which is why making CI failures
 readable (`.github/report.sh`) was the first commit on this branch. The ignored
-`core/tests/windows.rs` round-trip test *does* run on the Windows CI runner on every push.
+`core/tests/windows.rs` round-trip test *does* run on the Windows CI runner on every push
+(and passed in run 48962029670).
 
 **Not run, ever, by anyone yet:** the application on a real user PC (laptop/desktop,
 AMD/Intel/NVIDIA). CI's Windows runner is a clean VM; it proves the code compiles, unit tests
@@ -136,7 +164,8 @@ driver stacks, real games, or elevated/unmanaged environments.
 
 ## 8. Technical debt
 
-1. CI red at clippy/audit (§5) — blocks trustworthy verification of every Rust change.
+1. ~~CI red at clippy/audit~~ — fixed on this branch (§5); `main` is still red until the PR
+   merges.
 2. `overview` runs blocking PowerShell + full sysinfo refresh per call; `usage()` returns 0 %
    for CPU on the first call (documented in code, handled by the UI loop).
 3. `bench_run` occupies a command thread for up to 300 s (clamp) — acceptable now, but there is
@@ -166,24 +195,28 @@ driver stacks, real games, or elevated/unmanaged environments.
   continues exactly there: CI triage (§10.1–10.2), then docs (done in this handoff), then the
   next roadmap features.
 
-## 10. Exact next development tasks
+## 10. Development tasks — status
 
-1. **Make CI failures readable** — `.github/report.sh` + per-step tee in `ci.yml` (done on this
-   branch, commit 1) and confirm annotations appear on the run for that push.
-2. **Fix `cargo clippy --workspace --all-targets -- -D warnings`** — take the lint from the new
-   annotation, fix in source (not by adding `#[allow]` unless the lint is a false positive, and
-   then with a comment), push, re-run.
-3. **Fix `cargo audit`** — identify the RUSTSEC advisory from the annotation; prefer a version
-   bump that does not require API changes; if a dependency must move to a breaking major, do it
-   as its own change with full CI verification (do not merge the open Dependabot majors blindly).
-4. **Update this file + DEVELOPMENT_STATUS.md** after each of the above (§6 table).
-5. **Startup folder entries** — list Startup-folder shortcuts (user + common), disable/enable
-   them reversibly through the journal (needs a file-backed `Target` variant or an equivalent
-   reversible model; read CONTRIBUTING rule 2 first), surfaced in the Processes screen.
-6. **Per-entry Undo in the Processes screen** — reuse the journal lookup pattern from
-   `list_tweaks`.
+Completed on this branch (each with CI verification):
+
+1. ✅ **Make CI failures readable** — `.github/report.sh` + per-step tee in `ci.yml`; errors
+   and lockfile diffs arrive as annotations.
+2. ✅ **Fix `cargo clippy … -D warnings`** — three findings fixed in source (see §5).
+3. ✅ **Fix `cargo audit`** — rusqlite 0.43 (libsqlite3-sys 0.40.0), lockfile taken verbatim
+   from the CI resolution; audit green.
+4. ✅ **Keep this file + DEVELOPMENT_STATUS.md updated** — done at each step.
+5. ✅ **Startup folder entries** — `Target::File`, listing (user + all-users, 64 KB backup
+   cap), `startup_folder_apps` / `disable_startup_folder` commands with listing-based path
+   validation, Processes panel, Windows round-trip on CI.
+6. ✅ **Per-entry Undo in the Processes screen** — for Run-key toggles and folder entries.
+
+Next tasks, in order:
+
 7. **More game detection** — GOG, EA, Ubisoft, Rockstar (pure `games.rs` additions with
    directory-fixture tests; the Gaming screen already renders whatever `list_games` returns).
-8. **IPv6 DNS**, then adapter settings (ROADMAP order), each with a Windows round-trip test.
-9. **Physical Windows verification** by a human (ROADMAP first bullet) — nothing in CI replaces
+8. **Merge this PR to main** so `main` carries the green CI, then evaluate the open Dependabot
+   majors one at a time.
+9. **Scheduled-task startup entries** (ROADMAP), then **IPv6 DNS**, then adapter settings —
+   each with a Windows round-trip test.
+10. **Physical Windows verification** by a human (ROADMAP first bullet) — nothing in CI replaces
    this; record results in DEVELOPMENT_STATUS.md.

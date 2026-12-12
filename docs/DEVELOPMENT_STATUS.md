@@ -3,8 +3,8 @@
 The persistent record of what is built, what is verified, and what is not. Update it after every
 meaningful milestone. Never mark a module complete without saying how it was verified.
 
-**Current overall status: 0.1.0 feature-complete, CI red (clippy + audit), not yet run on a
-physical Windows PC.** Last updated: 2026-12-12.
+**Current overall status: CI fully green on `arena/bdacb22c-kone`; 0.1.0 plus the startup-folder
+milestone; not yet run on a physical Windows PC.** Last updated: 2026-12-12.
 
 ## How to verify (what "tested" means here)
 
@@ -30,46 +30,60 @@ as check-run annotations via `.github/report.sh` because direct log downloads ar
 | Network (ping/jitter/loss, DNS bench, DNS change, diagnostics) | complete | unit (4 tests) + Windows round-trip test (DNS) |
 | Input (report-rate estimate, Input tweaks) | complete | UI test; report-rate itself observed only manually |
 | Processes (list, end, protected rules) | complete | unit (1 test) + UI test |
-| Startup apps (Run keys only) | partial — no Startup folder, no scheduled tasks | unit + UI test + Windows round-trip test |
+| Startup apps (Run keys) with per-entry undo | complete | unit + UI test + Windows round-trip test |
+| Startup folder entries (journal-backed file backup) | complete | unit (listing) + UI test + Windows round-trip test (file apply/restore on CI runner) |
+| Scheduled-task startup entries | not started | ROADMAP |
 | Performance Lab (30 s sample, PresentMon import, compare) | complete | unit (PresentMon parser) + UI test; capture not bundled |
 | Restore Center (undo one, undo all, log, restore point) | complete | unit + UI test + Windows round-trip test |
 | Temp cleaner | complete | unit (age, symlink) + UI test |
 | Hardware/monitoring (CPU, RAM, GPU, disks, adapters) | complete | CI + UI test; GPU memory fallback caveat in handoff §8.6 |
 | Admin elevation flow | complete (code) | UI test only; UAC prompt never observed outside CI |
 | Frontend suite (2 tests) | complete | green locally and in CI |
-| CI workflows | red — clippy + audit failing on `main` | see ARENA_HANDOFF.md §5–6 |
+| CI workflows | green on this branch (frontend, windows, audit jobs) | Actions run 48962029670, all steps listed below |
 | IPv6 DNS, adapter settings, GOG/EA/Ubisoft/Rockstar detection, Startup folder entries, PresentMon bundling, code signing | not started | ROADMAP |
 
-## Verified results — 2026-12-12
+## Verified results — 2026-12-12 (branch `arena/bdacb22c-kone`)
 
 - Local (Linux, Node 22): `npm ci` ✅ · `npm test` 2/2 ✅ · `npm run lint` ✅ ·
   `npm run format:check` ✅ · `npm run build` ✅.
-- GitHub Actions for `main@a78cf9b`: frontend job ✅; windows job ❌ at
-  `cargo clippy --workspace --all-targets -- -D warnings` (later steps skipped);
-  audit job ❌ at `cargo audit`. Exact reasons were unreadable until this branch added
-  `.github/report.sh` annotations.
-- Rust tests have **not** been observed passing by this agent yet (no local toolchain);
-  the windows CI job is the first place they will be seen.
-- Nothing has been run on a physical Windows PC by anyone yet.
+- GitHub Actions run `48962029670` — **every step green**:
+  - frontend: format:check, lint, test, build, npm audit ✅
+  - windows: cargo fmt ✅ · clippy `-D warnings` ✅ · `cargo test --workspace` (16 unit tests
+    plus the windows.rs read-only queries) ✅ · **the ignored round-trip test** — every tweak
+    applied and rolled back on the real runner, plus GPU preference, startup approval, file
+    backup/restore and the DNS change ✅ · `npx tauri build` (NSIS installer) ✅ · 15 s smoke
+    start ✅ · artifact upload ✅
+  - audit: `cargo audit` ✅ (after the rusqlite 0.43 bump moved bundled SQLite to
+    libsqlite3-sys 0.40.0, fixing RUSTSEC-2026-0459)
+- The CI runner is a clean Windows VM — it is not a gaming PC. Nothing has been run on a
+  physical Windows 10/11 machine by anyone yet.
 
 ## Milestones
 
 - **2026-12-12 — Claude: 0.1.0 build** (`a78cf9b`): entire codebase — engine, catalog, discovery,
   network, processes, lab, restore, 9 screens, tests, CI, docs. CI then failed at clippy + audit;
   development stopped at first CI triage.
-- **2026-12-12 — Arena: handoff + CI diagnostics** (`docs/ARENA_HANDOFF.md`, this file,
-  `.github/report.sh`, per-step log capture in `ci.yml`): repository fully audited; failing CI
-  steps now publish their logs as error annotations.
-- Next: fix clippy → fix cargo audit → return to this list with the next feature milestone
-  (startup folder entries and per-entry undo first, per ARENA_HANDOFF.md §10).
+- **2026-12-12 — Arena: handoff + CI diagnostics**: `docs/ARENA_HANDOFF.md`, this file,
+  `.github/report.sh`, per-step log capture in `ci.yml` — failing CI steps now publish their
+  logs as annotations.
+- **2026-12-12 — Arena: CI green**: fixed the clippy `useless_conversion` in `win.rs`, applied
+  the CI-resolved `Cargo.lock` (rusqlite 0.43 / libsqlite3-sys 0.40, audit advisory fixed),
+  hardened `net::adapters()` against adapters with no IPv4 interface (this was crashing the
+  read-only test and would have errored the Overview and Network screens on such machines),
+  fixed test-side adapter selection for the DNS round-trip.
+- **2026-12-12 — Arena: startup-folder milestone**: `Target::File` goes through the same
+  backup → write → verify → undo path as every other change; new `startup_folder_apps` and
+  `disable_startup_folder` commands; Startup folder panel with Disable/Enable confirmations;
+  per-entry Undo for Run-key toggles; unit test, UI coverage and a Windows round-trip on CI.
+- Next: game detection (GOG, EA, Ubisoft, Rockstar) per ARENA_HANDOFF.md §10.
 
 ## Known gaps and blockers
 
-1. **CI red on main** — clippy `-D warnings` and `cargo audit` fail; every Rust change is
-   unverified until this is fixed. Highest priority.
-2. **No physical Windows testing** — ROADMAP first bullet; needs a human with a Windows 10/11
+1. **No physical Windows testing** — ROADMAP first bullet; needs a human with a Windows 10/11
    PC. Until then, no module may be marked "PC-verified".
-3. **No local Rust toolchain in the dev sandbox** — iterate via pushed CI runs; keep changes
+2. **No local Rust toolchain in the dev sandbox** — iterate via pushed CI runs; keep changes
    small so each run is attributable.
-4. **SmartScreen warning** — installer is unsigned (code signing is a later roadmap item).
-5. **Open Dependabot majors** — keep open until CI is green; then evaluate one at a time.
+3. **SmartScreen warning** — installer is unsigned (code signing is a later roadmap item).
+4. **Open Dependabot majors** — CI is green now; evaluate one at a time (they were all red only
+   because of the shared root causes, which are fixed).
+5. **`main` still carries the original red CI** — merge this branch (PR #11) to get main green.
