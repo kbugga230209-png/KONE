@@ -34,13 +34,9 @@ tail -n +"$start" "$clean" |
 [ -s "$body" ] || tail -n 40 "$clean" >"$body"
 text=$(cat "$body")
 
-if [ "$level" != notice ] && [ ${#text} -gt 3600 ]; then
-  text="${text:0:3400}"$'\n'"… (truncated; the full log is in the job log)"
-fi
-
-# Workflow-command annotations get truncated by GitHub when too long, so a
-# large notice is emitted as several annotations instead of one. Chunks break
-# on line boundaries: each annotation is self-terminating, so joining the
+# Workflow-command annotations get truncated by GitHub when too long, so the
+# payload is emitted as several annotations instead of one. Chunks break on
+# line boundaries: each annotation is self-terminating, so joining the
 # decoded chunks must reproduce the original bytes exactly.
 chunks=0
 while [ -n "$text" ] && [ "$chunks" -lt 10 ]; do

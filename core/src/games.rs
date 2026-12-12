@@ -188,7 +188,9 @@ fn merge_pairs(out: &mut Vec<Game>, pairs: &[(String, String, &'static str)]) {
 
 /// Every subfolder of `root` as a game candidate (name, path, source).
 fn games_in_dir(root: &Path, source: &'static str) -> Vec<(String, String, &'static str)> {
-    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
     entries
         .flatten()
         .filter_map(|e| {
@@ -340,7 +342,12 @@ mod tests {
         let names: Vec<_> = games.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(
             names,
-            ["Battlefield 2042", "Counter-Strike 2", "Fortnite", "Minecraft Java Edition"]
+            [
+                "Battlefield 2042",
+                "Counter-Strike 2",
+                "Fortnite",
+                "Minecraft Java Edition"
+            ]
         );
         assert_eq!(games[1].launch.as_deref(), Some("steam://rungameid/730"));
         assert_eq!(games[0].source, "EA");
@@ -361,11 +368,7 @@ mod tests {
         // The same folder reported by another source is still one game.
         merge_pairs(
             &mut out,
-            &[(
-                "Some Game".into(),
-                root.join("Some GAME").display().to_string(),
-                "GOG",
-            )],
+            &[("Some Game".into(), root.join("Some GAME").display().to_string(), "GOG")],
         );
         assert_eq!(out.len(), 1, "{out:?}");
         std::fs::remove_dir_all(root).unwrap();
