@@ -209,14 +209,19 @@ Completed on this branch (each with CI verification):
    cap), `startup_folder_apps` / `disable_startup_folder` commands with listing-based path
    validation, Processes panel, Windows round-trip on CI.
 6. ✅ **Per-entry Undo in the Processes screen** — for Run-key toggles and folder entries.
+7. ✅ **More game detection** — GOG, EA, Origin, Ubisoft and Rockstar: default library-folder
+   scans (`Roots::game_dirs`) plus documented registry keys via `registry_pairs()`, merged
+   through `merge_pairs()` (vanished folders, launcher/uninstall/redist names and duplicates
+   dropped; retail `GTA5.exe` gets an exe). `discover()` takes the registry pairs as a
+   parameter so tests stay hermetic. Three games tests green with the whole pipeline
+   (run 48966866568).
 
 Next tasks, in order:
 
-7. **More game detection** — GOG, EA, Ubisoft, Rockstar (pure `games.rs` additions with
-   directory-fixture tests; the Gaming screen already renders whatever `list_games` returns).
 8. **Merge this PR to main** so `main` carries the green CI, then evaluate the open Dependabot
    majors one at a time.
-9. **Scheduled-task startup entries** (ROADMAP), then **IPv6 DNS**, then adapter settings —
-   each with a Windows round-trip test.
+9. **Per-game recommended settings** (ROADMAP) for the detected titles, then **scheduled-task
+   startup entries**, then **IPv6 DNS**, then adapter settings — each with a Windows
+   round-trip test.
 10. **Physical Windows verification** by a human (ROADMAP first bullet) — nothing in CI replaces
-   this; record results in DEVELOPMENT_STATUS.md.
+    this; record results in DEVELOPMENT_STATUS.md.

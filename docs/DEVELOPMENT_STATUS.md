@@ -25,7 +25,7 @@ as check-run annotations via `.github/report.sh` because direct log downloads ar
 |---|---|---|
 | Change engine (backup → write → verify → undo) | complete | unit (5 tests) + CI + Windows round-trip test |
 | Optimization catalog (11 tweaks, 5 presets, recommendation) | complete | unit (3 tests) + Windows round-trip test |
-| Game discovery (Steam, Epic, Roblox, Minecraft, VALORANT) | complete | unit (1 test) |
+| Game discovery (Steam, Epic, Roblox, Minecraft, VALORANT, GOG, EA, Origin, Ubisoft, Rockstar) | complete | unit (3 tests) + CI |
 | Game profiles (per-game GPU preference + tweaks) | complete | UI test + Windows round-trip test |
 | Network (ping/jitter/loss, DNS bench, DNS change, diagnostics) | complete | unit (4 tests) + Windows round-trip test (DNS) |
 | Input (report-rate estimate, Input tweaks) | complete | UI test; report-rate itself observed only manually |
@@ -40,7 +40,7 @@ as check-run annotations via `.github/report.sh` because direct log downloads ar
 | Admin elevation flow | complete (code) | UI test only; UAC prompt never observed outside CI |
 | Frontend suite (2 tests) | complete | green locally and in CI |
 | CI workflows | green on this branch (frontend, windows, audit jobs) | Actions run 48962029670, all steps listed below |
-| IPv6 DNS, adapter settings, GOG/EA/Ubisoft/Rockstar detection, Startup folder entries, PresentMon bundling, code signing | not started | ROADMAP |
+| IPv6 DNS, adapter settings, PresentMon bundling, code signing | not started | ROADMAP |
 
 ## Verified results — 2026-12-12 (branch `arena/bdacb22c-kone`)
 
@@ -55,6 +55,9 @@ as check-run annotations via `.github/report.sh` because direct log downloads ar
     start ✅ · artifact upload ✅
   - audit: `cargo audit` ✅ (after the rusqlite 0.43 bump moved bundled SQLite to
     libsqlite3-sys 0.40.0, fixing RUSTSEC-2026-0459)
+- GitHub Actions run `48966866568` — **all jobs green again (4m37s with warm caches)** after
+  the game-detection feature: fmt, clippy, unit tests (now including the three games tests),
+  the ignored round-trip, Tauri build + smoke, cargo audit, frontend suite.
 - The CI runner is a clean Windows VM — it is not a gaming PC. Nothing has been run on a
   physical Windows 10/11 machine by anyone yet.
 
@@ -75,7 +78,13 @@ as check-run annotations via `.github/report.sh` because direct log downloads ar
   backup → write → verify → undo path as every other change; new `startup_folder_apps` and
   `disable_startup_folder` commands; Startup folder panel with Disable/Enable confirmations;
   per-entry Undo for Run-key toggles; unit test, UI coverage and a Windows round-trip on CI.
-- Next: game detection (GOG, EA, Ubisoft, Rockstar) per ARENA_HANDOFF.md §10.
+- **2026-12-12 — Arena: game detection (GOG, EA, Origin, Ubisoft, Rockstar)**: default
+  library-folder scans plus documented registry keys (`GOG.com\Games` PATH, `EA Games`
+  `Install Dir`, `Rockstar Games` InstallFolder), funnelled through one merge step that drops
+  vanished folders, launcher/uninstall/redist names and duplicates; retail `GTA5.exe` folders
+  get an exe so the GPU profile applies. `discover()` takes the registry pairs as a parameter
+  so tests stay hermetic. Three games tests green in CI together with the whole pipeline.
+- Next: per-game recommended settings (ROADMAP), then IPv6/adapter settings.
 
 ## Known gaps and blockers
 
