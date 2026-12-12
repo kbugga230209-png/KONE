@@ -4,8 +4,9 @@
 # without this a CI failure cannot be read from outside the runner.
 # Usage: report.sh <log> <title> [error|notice]
 #   error  - diagnostics of a failed step: from just before the first "error"
-#            line, progress noise removed, head kept if GitHub would truncate.
-#   notice - the whole file (e.g. a lockfile diff), chunked so nothing is lost.
+#            (or "Diff in" for cargo fmt), progress noise removed.
+#   notice - the whole file (e.g. a lockfile diff).
+# Both are chunked so GitHub's annotation limit cannot cut anything off.
 set -euo pipefail
 log=${1:?log file}
 title=${2:?step name}
@@ -20,7 +21,7 @@ sed 's/\x1b\[[0-9;]*m//g' "$log" | tr -d '\r' >"$clean"
 if [ "$level" = notice ]; then
   start=1
 else
-  n=$(grep -n -m1 -E '^error(\[|:)' "$clean" | cut -d: -f1 || true)
+  n=$(grep -n -m1 -E '^error(\[|:)|^Diff in' "$clean" | cut -d: -f1 || true)
   lines=$(wc -l <"$clean")
   if [ -n "$n" ]; then
     start=$((n > 30 ? n - 30 : 1))
