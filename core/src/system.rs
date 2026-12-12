@@ -1,0 +1,311 @@
+//! Hardware, processes, startup apps, temp files, benchmarks.
+use crate::engine::{reg, Hive, System, Target, Value};
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+fn command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // no console window
+    }
+    c
+}
+
+/// Output of a command, whatever its exit code.
+pub fn run_any(program: &str, args: &[&str]) -> Result<String> {
+    let out = command(program)
+        .args(args)
+        .output()
+        .with_context(|| format!("Cannot run {program}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub fn run(program: &str, args: &[&str]) -> Result<String> {
+    let out = command(program)
+        .args(args)
+        .output()
+        .with_context(|| format!("Cannot run {program}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(if out.stderr.is_empty() {
+            &out.stdout
+        } else {
+            &out.stderr
+        });
+        bail!("{program}: {}", err.trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub fn powershell(script: &str) -> Result<String> {
+    let script = format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}");
+    run("powershell", &["-NoProfile", "-NonInteractive", "-Command", &script])
+}
+
+pub fn powershell_json(expr: &str) -> Result<serde_json::Value> {
+    let out = powershell(&format!("ConvertTo-Json -Depth 4 -Compress -InputObject ({expr})"))?;
+    Ok(serde_json::from_str(out.trim()).unwrap_or(serde_json::Value::Null))
+}
+
+/// GPU names and dedicated memory. AdapterRAM caps at 4 GB, so prefer the driver's 64-bit value.
+pub fn gpus() -> Result<serde_json::Value> {
+    powershell_json(
+        "@(Get-CimInstance Win32_VideoController | ForEach-Object { $n=$_.Name; \
+          $q = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue | \
+               Where-Object DriverDesc -eq $n | Select-Object -First 1 -ExpandProperty 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue; \
+          [pscustomobject]@{ name=$n; driver=$_.DriverVersion; memory=$(if ($q) { [int64]$q } else { [int64]$_.AdapterRAM }) } })",
+    )
+}
+
+/// Busiest GPU engine type in percent, summed across processes. None when Windows exposes no counter.
+pub fn gpu_usage() -> Option<f64> {
+    let out = powershell(
+        "$s = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine | \
+           Group-Object { $_.Name -replace '^pid_\\d+_','' -replace '_eng_\\d+','' } | \
+           ForEach-Object { ($_.Group | Measure-Object UtilizationPercentage -Sum).Sum }; \
+         [int]($s | Measure-Object -Maximum).Maximum",
+    )
+    .ok()?;
+    out.trim().parse::<f64>().ok().map(|v| v.min(100.0))
+}
+
+const CRITICAL: &[&str] = &[
+    "system",
+    "registry",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+    "dwm.exe",
+    "explorer.exe",
+    "fontdrvhost.exe",
+    "memory compression",
+    "secure system",
+    "msmpeng.exe",
+    "audiodg.exe",
+];
+
+/// Anything critical, inside the Windows folder, or with a path we cannot see is off limits.
+pub fn is_protected(pid: u32, name: &str, exe: Option<&Path>, windir: &str) -> bool {
+    let Some(exe) = exe else { return true };
+    let exe = exe.to_string_lossy().to_lowercase();
+    pid <= 4
+        || pid == std::process::id()
+        || CRITICAL.contains(&name.to_lowercase().as_str())
+        || exe.starts_with(&format!("{}\\", windir.to_lowercase()))
+}
+
+pub fn windir() -> String {
+    std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())
+}
+
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+
+#[derive(Serialize)]
+pub struct StartupApp {
+    pub name: String,
+    pub command: String,
+    pub enabled: bool,
+    pub machine: bool,
+    /// Where Task Manager records on/off for this entry.
+    pub approval: Target,
+}
+
+pub fn startup_value(enabled: bool) -> Value {
+    let mut b = vec![0u8; 12];
+    b[0] = if enabled { 2 } else { 3 };
+    Value::Bytes(b)
+}
+
+pub fn startup_approval(hive: Hive, wow: bool, name: &str) -> Target {
+    reg(
+        hive,
+        &format!(r"{APPROVED}\{}", if wow { "Run32" } else { "Run" }),
+        name,
+    )
+}
+
+/// Run-key entries. The Startup folder and scheduled tasks are not listed.
+#[cfg(windows)]
+pub fn startup_apps(sys: &dyn System) -> Result<Vec<StartupApp>> {
+    use winreg::{enums::*, RegKey};
+    let run = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    let wow = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
+    let mut apps = Vec::new();
+    for (hive, root, path, is_wow) in [
+        (Hive::Hkcu, HKEY_CURRENT_USER, run, false),
+        (Hive::Hklm, HKEY_LOCAL_MACHINE, run, false),
+        (Hive::Hklm, HKEY_LOCAL_MACHINE, wow, true),
+    ] {
+        let Ok(key) = RegKey::predef(root).open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY) else {
+            continue;
+        };
+        for (name, value) in key.enum_values().flatten() {
+            let approval = startup_approval(hive, is_wow, &name);
+            let enabled = !matches!(sys.read(&approval)?, Value::Bytes(b) if b.first().is_some_and(|f| f & 1 == 1));
+            apps.push(StartupApp {
+                command: value.to_string(),
+                machine: hive == Hive::Hklm,
+                name,
+                enabled,
+                approval,
+            });
+        }
+    }
+    Ok(apps)
+}
+
+#[cfg(not(windows))]
+pub fn startup_apps(_: &dyn System) -> Result<Vec<StartupApp>> {
+    bail!("Startup apps are only available on Windows")
+}
+
+#[derive(Serialize, Default)]
+pub struct TempReport {
+    pub files: u64,
+    pub bytes: u64,
+    pub skipped: u64,
+}
+
+/// Counts, or with `delete` removes, files older than `min_age`. Never follows links or junctions.
+pub fn clean_temp(dir: &Path, min_age: Duration, delete: bool) -> TempReport {
+    let mut r = TempReport::default();
+    let Ok(entries) = std::fs::read_dir(dir) else { return r };
+    for e in entries.flatten() {
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            let sub = clean_temp(&e.path(), min_age, delete);
+            r.files += sub.files;
+            r.bytes += sub.bytes;
+            r.skipped += sub.skipped;
+            continue;
+        }
+        let Ok(meta) = e.metadata() else { continue };
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|m| SystemTime::now().duration_since(m).ok())
+            .is_some_and(|a| a >= min_age);
+        if !old {
+            continue;
+        }
+        if delete && std::fs::remove_file(e.path()).is_err() {
+            r.skipped += 1; // in use
+        } else {
+            r.files += 1;
+            r.bytes += meta.len();
+        }
+    }
+    r
+}
+
+pub fn create_restore_point() -> Result<()> {
+    // Windows allows one per 24 h and only warns about it, so treat the warning as failure.
+    powershell("$WarningPreference='Stop'; Checkpoint-Computer -Description 'KONE' -RestorePointType MODIFY_SETTINGS")
+        .map(drop)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Sample {
+    pub cpu_pct: Option<f64>,
+    pub ram_pct: Option<f64>,
+    pub gpu_pct: Option<f64>,
+    pub ping_ms: Option<f64>,
+    pub loss_pct: Option<f64>,
+    pub avg_fps: Option<f64>,
+    pub low_1pct_fps: Option<f64>,
+    pub low_01pct_fps: Option<f64>,
+    pub frame_ms: Option<f64>,
+}
+
+/// Frame statistics from a PresentMon CSV (column MsBetweenPresents or FrameTime).
+pub fn parse_presentmon(csv: &str) -> Result<Sample> {
+    let mut lines = csv.lines();
+    let header = lines.next().context("Empty file")?.trim_start_matches('\u{feff}');
+    let col = header
+        .split(',')
+        .position(|h| ["msbetweenpresents", "frametime"].contains(&h.trim().trim_matches('"').to_lowercase().as_str()))
+        .context("Not a PresentMon capture: no MsBetweenPresents or FrameTime column")?;
+    let mut ms: Vec<f64> = lines
+        .filter_map(|l| l.split(',').nth(col)?.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .collect();
+    if ms.len() < 100 {
+        bail!("Need at least 100 frames, found {}", ms.len());
+    }
+    let avg = ms.iter().sum::<f64>() / ms.len() as f64;
+    ms.sort_by(|a, b| b.total_cmp(a));
+    // "1% low" = FPS of the average of the slowest 1% of frames.
+    let low = |share: f64| {
+        let n = ((ms.len() as f64 * share).ceil() as usize).max(1);
+        1000.0 / (ms[..n].iter().sum::<f64>() / n as f64)
+    };
+    Ok(Sample {
+        avg_fps: Some(1000.0 / avg),
+        low_1pct_fps: Some(low(0.01)),
+        low_01pct_fps: Some(low(0.001)),
+        frame_ms: Some(avg),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protects_system_processes() {
+        let w = r"C:\Windows";
+        let game = Path::new(r"D:\Games\game.exe");
+        assert!(!is_protected(900, "game.exe", Some(game), w));
+        assert!(is_protected(900, "lsass.exe", Some(game), w));
+        assert!(is_protected(
+            900,
+            "x.exe",
+            Some(Path::new(r"c:\windows\System32\x.exe")),
+            w
+        ));
+        assert!(is_protected(900, "x.exe", None, w));
+        assert!(is_protected(4, "game.exe", Some(game), w));
+    }
+
+    #[test]
+    fn temp_cleaning_keeps_new_files_and_ignores_links() {
+        let root = std::env::temp_dir().join(format!("kone-test-{}", std::process::id()));
+        let (temp, outside) = (root.join("temp"), root.join("outside"));
+        std::fs::create_dir_all(temp.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(temp.join("sub/a"), "1234").unwrap();
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, temp.join("link")).unwrap();
+        assert_eq!(clean_temp(&temp, Duration::from_secs(3600), true).files, 0);
+        let r = clean_temp(&temp, Duration::ZERO, true);
+        assert_eq!((r.files, r.bytes), (1, 4));
+        assert!(outside.join("keep").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn presentmon_csv() {
+        let mut csv = String::from("Application,MsBetweenPresents\n");
+        for i in 0..1000 {
+            csv += &format!("g.exe,{}\n", if i < 10 { 50.0 } else { 10.0 });
+        }
+        let s = parse_presentmon(&csv).unwrap();
+        assert!((s.avg_fps.unwrap() - 96.15).abs() < 0.1);
+        assert!((s.low_1pct_fps.unwrap() - 20.0).abs() < 0.01);
+        assert!(parse_presentmon("a,b\n1,2").is_err());
+    }
+}
