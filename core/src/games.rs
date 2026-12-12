@@ -260,7 +260,7 @@ pub fn discover(r: &Roots, ram_gb: f64, registry: &[(String, String, &'static st
     steam(&r.steam, &mut out);
     epic(&r.epic, &mut out);
     for (dir, source) in &r.game_dirs {
-        merge_pairs(&mut out, &games_in_dir(dir, *source));
+        merge_pairs(&mut out, &games_in_dir(dir, source));
     }
     merge_pairs(&mut out, registry);
     let mut found = |name: &str, source: &str, dir: PathBuf, exe: Option<PathBuf>, tip: Option<String>| {
