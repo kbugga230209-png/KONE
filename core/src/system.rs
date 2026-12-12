@@ -172,7 +172,7 @@ pub fn startup_apps(_: &dyn System) -> Result<Vec<StartupApp>> {
 /// are a few hundred bytes; anything bigger is listed but cannot be toggled.
 pub const STARTUP_MAX_BYTES: u64 = 64 * 1024;
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct StartupFolderEntry {
     pub name: String,
     pub path: String,
@@ -216,7 +216,7 @@ pub fn startup_folder_entries(user: &std::path::Path, common: &std::path::Path) 
             });
         }
     }
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|a| a.name.to_lowercase());
     out
 }
 
