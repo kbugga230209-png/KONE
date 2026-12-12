@@ -414,7 +414,7 @@ fn saved_games(journal: &Journal) -> Res<Vec<games::Game>> {
 #[tauri::command(async)]
 fn list_games(app: State<App>) -> Res<Vec<games::Game>> {
     let (_, _, total) = app.usage()?;
-    let mut found = games::discover(&games::Roots::from_env(), ram_gb(total));
+    let mut found = games::discover(&games::Roots::from_env(), ram_gb(total), &games::registry_pairs());
     found.extend(saved_games(&*app.journal()?)?);
     Ok(found)
 }

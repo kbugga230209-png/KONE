@@ -7,7 +7,8 @@ Free, open-source Windows 10/11 gaming optimizer. No ads, no account, no premium
 ## What it does
 
 - **Optimizations**: 11 documented settings, 5 presets plus your own. Each shows the exact writes, asks first, backs up, verifies, and can be undone.
-- **Gaming**: finds Steam, Epic, Roblox, Minecraft and VALORANT installs; per-game profiles.
+- **Gaming**: finds Steam, Epic, GOG, EA, Origin, Ubisoft, Rockstar, Roblox, Minecraft and
+  VALORANT installs; per-game profiles.
 - **Network**: DNS timing and switching, ping, jitter, packet loss, router/internet/DNS diagnostics.
 - **Input**: mouse acceleration, USB selective suspend, Sticky Keys prompt, report-rate check.
 - **Processes**: live CPU and memory, startup app toggles, protected system processes.

@@ -5,5 +5,6 @@
 - Startup folder and scheduled-task startup entries.
 - Adapter settings (power saving, interrupt moderation) where the driver exposes them.
 - IPv6 DNS.
-- More game detection (GOG, EA, Ubisoft, Rockstar launcher GTA V) and per-game recommended settings.
+- Per-game recommended settings for the detected titles (detection itself is done: Steam,
+  Epic, GOG, EA/Origin, Ubisoft, Rockstar, Roblox, Minecraft, VALORANT).
 - Code-signed installer.
