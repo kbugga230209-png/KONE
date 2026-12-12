@@ -39,11 +39,24 @@ if [ "$level" != notice ] && [ ${#text} -gt 3600 ]; then
 fi
 
 # Workflow-command annotations get truncated by GitHub when too long, so a
-# large notice is emitted as several annotations instead of one.
+# large notice is emitted as several annotations instead of one. Chunks break
+# on line boundaries: each annotation is self-terminating, so joining the
+# decoded chunks must reproduce the original bytes exactly.
 chunks=0
 while [ -n "$text" ] && [ "$chunks" -lt 10 ]; do
-  chunk=${text:0:3000}
-  text=${text:3000}
+  if [ ${#text} -le 3000 ]; then
+    chunk=$text
+    text=""
+  else
+    head_part=${text:0:3000}
+    if [[ $head_part == *$'\n'* ]]; then
+      chunk=${head_part%$'\n'*}
+      text=${text:${#chunk} + 1}
+    else
+      chunk=$head_part
+      text=${text:3000}
+    fi
+  fi
   chunks=$((chunks + 1))
   enc=$(printf '%s' "$chunk" | awk '{ gsub(/%/,"%25"); printf "%s%%0A", $0 }')
   printf '::%s title=%s::%s\n' "$level" "$title" "$enc"

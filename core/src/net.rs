@@ -111,12 +111,19 @@ pub fn dns_test(server: SocketAddr) -> Result<Stats> {
 }
 
 pub fn adapters() -> Result<serde_json::Value> {
+    // An adapter can exist without an IPv4 interface (or without any IP
+    // configuration at all); Get-NetIPConfiguration then throws from inside
+    // its module, which -ErrorAction SilentlyContinue does not suppress.
+    // Each optional query is guarded so one odd adapter cannot fail the list.
     powershell_json(
         "@(Get-NetAdapter -Physical | ForEach-Object { \
-           $c = Get-NetIPConfiguration -InterfaceIndex $_.ifIndex -ErrorAction SilentlyContinue; \
+           $idx = $_.ifIndex; $c = $null; \
+           try { $c = Get-NetIPConfiguration -InterfaceIndex $idx -ErrorAction Stop } catch {}; \
+           $gw = $null; if ($c) { $gw = $c.IPv4DefaultGateway.NextHop }; \
+           $dns = @(); \
+           try { $dns = @((Get-DnsClientServerAddress -InterfaceIndex $idx -AddressFamily IPv4).ServerAddresses) } catch {}; \
            [pscustomobject]@{ name=$_.Name; description=$_.InterfaceDescription; status=\"$($_.Status)\"; speed=$_.LinkSpeed; \
-             guid=\"$($_.InterfaceGuid)\".Trim('{}'); gateway=$c.IPv4DefaultGateway.NextHop; \
-             dns=@((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4).ServerAddresses) } })",
+             guid=\"$($_.InterfaceGuid)\".Trim('{}'); gateway=$gw; dns=$dns } })",
     )
 }
 
