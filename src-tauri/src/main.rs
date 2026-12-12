@@ -312,8 +312,7 @@ fn startup_folder_apps(app: State<App>) -> Res<Vec<Json>> {
                     active(&o.status)
                         && o.key == "startup_folder"
                         && o.changes.iter().any(|c| {
-                            matches!(&c.target, Target::File { path } if *path == e.path)
-                                && c.after == Value::Absent
+                            matches!(&c.target, Target::File { path } if *path == e.path) && c.after == Value::Absent
                         })
                 })
                 .map(|o| o.id);
@@ -324,10 +323,7 @@ fn startup_folder_apps(app: State<App>) -> Res<Vec<Json>> {
         .collect();
     let present: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
     let mut gone: Vec<&str> = Vec::new();
-    for o in ops
-        .iter()
-        .filter(|o| active(&o.status) && o.key == "startup_folder")
-    {
+    for o in ops.iter().filter(|o| active(&o.status) && o.key == "startup_folder") {
         for c in &o.changes {
             let Target::File { path } = &c.target else { continue };
             if c.after != Value::Absent || present.contains(&path.as_str()) || gone.contains(&path.as_str()) {
