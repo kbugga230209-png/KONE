@@ -137,7 +137,10 @@ impl Roots {
             game_dirs: vec![
                 (program_files.join("EA Games"), "EA"),
                 (program_files_x86.join("Origin Games"), "Origin"),
-                (program_files_x86.join(r"Ubisoft\Ubisoft Game Launcher\games"), "Ubisoft"),
+                (
+                    program_files_x86.join(r"Ubisoft\Ubisoft Game Launcher\games"),
+                    "Ubisoft",
+                ),
                 (program_files_x86.join(r"GOG Galaxy\Games"), "GOG"),
                 (program_files.join("Rockstar Games"), "Rockstar"),
             ],
