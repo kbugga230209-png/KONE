@@ -231,10 +231,8 @@ pub fn registry_pairs() -> Vec<(String, String, &'static str)> {
             }
             // GOG keys are numeric ids; the folder name is the game name.
             let name = if source == "GOG" {
-                Path::new(&dir)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or(name)
+                let folder = Path::new(&dir).file_name();
+                folder.map(|n| n.to_string_lossy().into_owned()).unwrap_or(name)
             } else {
                 name
             };
