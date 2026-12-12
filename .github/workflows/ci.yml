@@ -29,6 +29,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
       - run: npm run build
+      - name: Refresh Cargo.lock after manifest changes
+        shell: bash
+        run: |
+          if ! cargo metadata --format-version 1 > /dev/null 2> meta.log; then
+            bash .github/report.sh meta.log "cargo metadata (lockfile resolution)"
+            exit 1
+          fi
+          git diff -- Cargo.lock > lock.diff
+          bash .github/report.sh lock.diff "Cargo.lock refresh: apply this diff to the repo" notice
       - run: cargo fmt --all --check
       - name: cargo clippy
         shell: bash
