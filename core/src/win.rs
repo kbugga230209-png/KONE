@@ -59,7 +59,7 @@ fn write_reg(hive: Hive, path: &str, name: &str, value: &Value) -> Result<()> {
         Value::Bytes(b) => key.set_raw_value(
             name,
             &RegValue {
-                bytes: b.clone().into(),
+                bytes: b.clone(),
                 vtype: REG_BINARY,
             },
         )?,
