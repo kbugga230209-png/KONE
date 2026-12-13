@@ -236,8 +236,7 @@ pub fn clean_temp(dir: &Path, min_age: Duration, delete: bool) -> Result<TempRep
 }
 
 fn scan_temp(dir: &Path, min_age: Duration, delete: bool) -> Result<TempReport> {
-    let entries =
-        std::fs::read_dir(dir).with_context(|| format!("Cannot read {}", dir.display()))?;
+    let entries = std::fs::read_dir(dir).with_context(|| format!("Cannot read {}", dir.display()))?;
     let mut r = TempReport::default();
     for e in entries {
         let Ok(e) = e else {
@@ -313,10 +312,7 @@ pub fn parse_presentmon(csv: &str) -> Result<Sample> {
     let mut lines = csv.lines();
     let header = lines.next().context("Empty file")?.trim_start_matches('\u{feff}');
     let cols: Vec<&str> = header.split(',').map(|h| h.trim().trim_matches('"')).collect();
-    let find = |names: &[&str]| {
-        cols.iter()
-            .position(|h| names.contains(&h.to_lowercase().as_str()))
-    };
+    let find = |names: &[&str]| cols.iter().position(|h| names.contains(&h.to_lowercase().as_str()));
     let col = find(&["msbetweenpresents", "frametime"])
         .context("Not a PresentMon capture: no MsBetweenPresents or FrameTime column")?;
     let proc = find(&["processname", "application"]);
@@ -393,10 +389,7 @@ mod tests {
         std::fs::write(outside.join("keep"), "x").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, temp.join("link")).unwrap();
-        assert_eq!(
-            clean_temp(&temp, Duration::from_secs(3600), true).unwrap().files,
-            0
-        );
+        assert_eq!(clean_temp(&temp, Duration::from_secs(3600), true).unwrap().files, 0);
         let r = clean_temp(&temp, Duration::ZERO, true).unwrap();
         assert_eq!((r.files, r.bytes), (1, 4));
         assert!(outside.join("keep").exists());

@@ -616,9 +616,7 @@ fn kill_process(app: State<App>, pid: u32, started: u64) -> Res<()> {
 #[tauri::command(async)]
 fn temp_files(app: State<App>, delete: bool) -> Res<system::TempReport> {
     // An unreadable temp folder surfaces as an error instead of "0 files".
-    let report =
-        system::clean_temp(&std::env::temp_dir(), Duration::from_secs(24 * 3600), delete)
-            .map_err(err)?;
+    let report = system::clean_temp(&std::env::temp_dir(), Duration::from_secs(24 * 3600), delete).map_err(err)?;
     if delete {
         app.journal()?
             .log(&format!(
