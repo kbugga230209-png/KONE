@@ -128,11 +128,11 @@ impl Roots {
         let program_files = var("ProgramFiles", r"C:\Program Files");
         let program_files_x86 = var("ProgramFiles(x86)", r"C:\Program Files (x86)");
         Roots {
-            steam: program_files_x86.join("Steam"),
+            steam: steam_root(&program_files_x86.join("Steam")),
             epic: var("ProgramData", r"C:\ProgramData").join(r"Epic\EpicGamesLauncher\Data\Manifests"),
             local_appdata: var("LOCALAPPDATA", ""),
             appdata: var("APPDATA", ""),
-            riot: PathBuf::from(r"C:\Riot Games"),
+            riot: riot_root(),
             // Default library folders; the registry covers custom install paths.
             game_dirs: vec![
                 (program_files.join("EA Games"), "EA"),
@@ -146,6 +146,38 @@ impl Roots {
             ],
         }
     }
+}
+
+/// Steam records its real location in the registry; Program Files is only
+/// the default, and SteamPath uses forward slashes.
+fn steam_root(fallback: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use winreg::{enums::*, RegKey};
+        let found = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Valve\Steam")
+            .and_then(|k| k.get_value::<String, _>("SteamPath"))
+            .ok()
+            .filter(|p| !p.is_empty());
+        if let Some(p) = found {
+            return PathBuf::from(p.replace('/', r"\"));
+        }
+    }
+    fallback.to_path_buf()
+}
+
+/// Riot has no registry key for its install folder; probe the known ones.
+fn riot_root() -> PathBuf {
+    let mut candidates = vec![PathBuf::from(r"C:\Riot Games")];
+    for key in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(pf) = std::env::var(key).ok().filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(pf).join("Riot Games"));
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.is_dir())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Riot Games"))
 }
 
 /// Folders that live next to games but are not games.
@@ -275,14 +307,26 @@ pub fn discover(r: &Roots, ram_gb: f64, registry: &[(String, String, &'static st
             });
         }
     };
-    let roblox = r.local_appdata.join("Roblox").join("Versions");
-    let player = std::fs::read_dir(&roblox)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path().join("RobloxPlayerBeta.exe"))
-        .find(|p| p.exists());
-    if let Some(p) = player {
+    // Desktop install first, then the Microsoft Store package layout.
+    let mut roblox_roots = vec![r.local_appdata.join("Roblox").join("Versions")];
+    if let Ok(pkgs) = std::fs::read_dir(r.local_appdata.join("Packages")) {
+        for p in pkgs.flatten() {
+            if p.file_name().to_string_lossy().starts_with("ROBLOXROBLOX") {
+                let base = p.path().join("LocalCache");
+                roblox_roots.push(base.join("Versions"));
+                roblox_roots.push(base.join("Local").join("Roblox").join("Versions"));
+            }
+        }
+    }
+    let player = roblox_roots.iter().find_map(|roblox| {
+        let p = std::fs::read_dir(roblox)
+            .ok()?
+            .flatten()
+            .map(|e| e.path().join("RobloxPlayerBeta.exe"))
+            .find(|p| p.exists())?;
+        Some((roblox.clone(), p))
+    });
+    if let Some((roblox, p)) = player {
         found(
             "Roblox",
             "Roblox",
@@ -291,6 +335,9 @@ pub fn discover(r: &Roots, ram_gb: f64, registry: &[(String, String, &'static st
             Some("Roblox updates move this file; re-apply the profile after an update.".into()),
         );
     }
+    let lol = r.riot.join("League of Legends");
+    let lol_exe = lol.join("LeagueClient.exe");
+    found("League of Legends", "Riot", lol, Some(lol_exe), None);
     found(
         "Minecraft Java Edition",
         "Mojang",
@@ -316,10 +363,24 @@ mod tests {
         std::fs::create_dir_all(&apps).unwrap();
         std::fs::create_dir_all(root.join("epic")).unwrap();
         std::fs::create_dir_all(root.join("roaming/.minecraft")).unwrap();
-        std::fs::write(apps.join("libraryfolders.vdf"), "\"libraryfolders\"\n{\n}\n").unwrap();
+        let lib2 = root.join("lib2/steamapps");
+        std::fs::create_dir_all(&lib2).unwrap();
+        std::fs::write(
+            apps.join("libraryfolders.vdf"),
+            format!(
+                "\"libraryfolders\"\n{{\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n",
+                lib2.display().to_string().replace('\\', r"\\")
+            ),
+        )
+        .unwrap();
         std::fs::write(
             apps.join("appmanifest_730.acf"),
             "\"AppState\"\n{\n\t\"appid\"\t\"730\"\n\t\"name\"\t\"Counter-Strike 2\"\n\t\"installdir\"\t\"cs2\"\n}",
+        )
+        .unwrap();
+        std::fs::write(
+            lib2.join("appmanifest_4000.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\"4000\"\n\t\"name\"\t\"Portal 2\"\n\t\"installdir\"\t\"Portal 2\"\n}",
         )
         .unwrap();
         std::fs::write(
@@ -347,11 +408,54 @@ mod tests {
                 "Battlefield 2042",
                 "Counter-Strike 2",
                 "Fortnite",
-                "Minecraft Java Edition"
+                "Minecraft Java Edition",
+                "Portal 2"
             ]
         );
         assert_eq!(games[1].launch.as_deref(), Some("steam://rungameid/730"));
         assert_eq!(games[0].source, "EA");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn finds_riot_and_roblox_including_the_store_layout() {
+        let root = std::env::temp_dir().join(format!("kone-rr-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("riot/VALORANT/live")).unwrap();
+        std::fs::create_dir_all(root.join("riot/League of Legends")).unwrap();
+        std::fs::write(root.join("riot/League of Legends/LeagueClient.exe"), b"MZ").unwrap();
+        std::fs::create_dir_all(root.join("local/Roblox/Versions/version-1")).unwrap();
+        std::fs::write(
+            root.join("local/Roblox/Versions/version-1/RobloxPlayerBeta.exe"),
+            b"MZ",
+        )
+        .unwrap();
+        let make = |local: PathBuf| Roots {
+            steam: root.join("Steam"),
+            epic: root.join("epic"),
+            local_appdata: local,
+            appdata: root.join("roaming"),
+            riot: root.join("riot"),
+            game_dirs: vec![],
+        };
+
+        let games = discover(&make(root.join("local")), 16.0, &[]);
+        let names: Vec<_> = games.iter().map(|g| g.name.as_str()).collect();
+        assert!(names.contains(&"VALORANT"), "{names:?}");
+        assert!(names.contains(&"League of Legends"), "{names:?}");
+        assert_eq!(names.iter().filter(|n| **n == "Roblox").count(), 1, "{names:?}");
+        let lol = games.iter().find(|g| g.name == "League of Legends").unwrap();
+        assert_eq!(lol.source, "Riot");
+        assert!(lol.exe.as_deref().unwrap().ends_with("LeagueClient.exe"));
+
+        // The Microsoft Store layout, with no desktop install present.
+        let store = root.join("store/ROBLOXROBLOX_test/LocalCache/Versions/version-2");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join("RobloxPlayerBeta.exe"), b"MZ").unwrap();
+        let games = discover(&make(root.join("store")), 16.0, &[]);
+        assert!(
+            games.iter().any(|g| g.name == "Roblox"),
+            "store install not found: {games:?}"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
