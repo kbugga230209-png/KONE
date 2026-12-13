@@ -1,7 +1,9 @@
 //! Every change KONE makes goes through here: read, back up, write, verify, undo.
+use crate::system::{startup_folder_dirs, STARTUP_MAX_BYTES};
 use anyhow::{anyhow, bail, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Value {
@@ -143,7 +145,16 @@ impl Journal {
                 changes,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut ops: Vec<Operation> = rows.collect::<rusqlite::Result<_>>()?;
+        // A row whose targets are not on the allowlist was forged: leave it
+        // out entirely, so it is never listed, never shown and never undone.
+        // write_verified would refuse it anyway; this keeps the UI honest too.
+        ops.retain(|o| {
+            o.changes
+                .iter()
+                .all(|c| validate(&c.target, &c.before).is_ok() && validate(&c.target, &c.after).is_ok())
+        });
+        Ok(ops)
     }
 
     fn status(&self, id: i64, status: &str) -> Result<()> {
@@ -230,7 +241,166 @@ pub fn active(status: &str) -> bool {
     matches!(status, "applied" | "pending" | "restore_failed")
 }
 
+/// The journal is a plain file in the user's AppData, so every row is
+/// untrusted input: anything running as that user can edit it while KONE
+/// holds administrator rights. Before any write — applying or undoing — the
+/// target must be one KONE itself produces. This is what stops a tampered
+/// row from steering an elevated process at arbitrary registry keys or
+/// files; extend this table deliberately when a new write is added.
+pub fn validate(target: &Target, value: &Value) -> Result<()> {
+    match target {
+        Target::Reg { hive, path, name } => {
+            if !reg_allowed(*hive, path, name, value) {
+                bail!("registry target is not on KONE's allowlist: {hive:?} {path} {name}");
+            }
+        }
+        Target::File { path } => {
+            if !matches!(value, Value::Bytes(_) | Value::Absent) {
+                bail!("a file change holds bytes or nothing");
+            }
+            if let Value::Bytes(b) = value {
+                if b.len() as u64 > STARTUP_MAX_BYTES {
+                    bail!("file backup larger than {STARTUP_MAX_BYTES} bytes");
+                }
+            }
+            if !inside_startup(path) {
+                bail!("file target is outside the Startup folders: {path}");
+            }
+        }
+        Target::Dns { guid } => {
+            if !is_guid(guid.trim_matches(['{', '}'])) {
+                bail!("not a GUID: {guid}");
+            }
+            if !matches!(value, Value::Str(_)) {
+                bail!("DNS servers are a string");
+            }
+        }
+        Target::PowerPlan => match value {
+            Value::Str(id) if is_guid(id.trim_matches(['{', '}'])) => {}
+            _ => bail!("a power plan id is a GUID"),
+        },
+        Target::PowerSetting { scheme, sub, setting } => {
+            for guid in [scheme, sub, setting] {
+                if !is_guid(guid.trim_matches(['{', '}'])) {
+                    bail!("not a GUID: {guid}");
+                }
+            }
+            if !matches!(value, Value::Dword(_)) {
+                bail!("a power setting value is a number");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Every (hive, key, value) triple KONE ever writes: the tweak catalog, the
+/// per-app GPU preference and the startup approved flags. Value kinds are
+/// part of the rule so a forged row cannot change the type either.
+fn reg_allowed(hive: Hive, path: &str, name: &str, value: &Value) -> bool {
+    let p = path.to_ascii_lowercase();
+    let n = name.to_ascii_lowercase();
+    let dword = matches!(value, Value::Dword(_) | Value::Absent);
+    let string = matches!(value, Value::Str(_) | Value::Absent);
+    // StartupApproved flags are 12-byte records; 16 leaves room for what
+    // Windows itself stores without letting a forged row carry a payload.
+    let flag = match value {
+        Value::Absent => true,
+        Value::Bytes(b) => b.len() <= 16,
+        _ => false,
+    };
+    let is = |wanted: &str| n == wanted;
+    match p.as_str() {
+        r"software\microsoft\gamebar" => hive == Hive::Hkcu && dword && is("autogamemodeenabled"),
+        r"system\gameconfigstore" => hive == Hive::Hkcu && dword && is("gamedvr_enabled"),
+        r"software\microsoft\windows\currentversion\gamedvr" => hive == Hive::Hkcu && dword && is("appcaptureenabled"),
+        r"system\currentcontrolset\control\graphicsdrivers" => hive == Hive::Hklm && dword && is("hwschmode"),
+        r"control panel\mouse" => {
+            hive == Hive::Hkcu
+                && string
+                && matches!(n.as_str(), "mousespeed" | "mousethreshold1" | "mousethreshold2")
+        }
+        r"control panel\accessibility\stickykeys" => hive == Hive::Hkcu && string && is("flags"),
+        r"software\microsoft\windows\currentversion\themes\personalize" => {
+            hive == Hive::Hkcu && dword && is("enabletransparency")
+        }
+        r"software\microsoft\windows\currentversion\backgroundaccessapplications" => {
+            hive == Hive::Hkcu && dword && is("globaluserdisabled")
+        }
+        r"software\policies\microsoft\windows\deliveryoptimization" => {
+            hive == Hive::Hklm && dword && is("dodownloadmode")
+        }
+        r"system\currentcontrolset\services\sysmain" => hive == Hive::Hklm && dword && is("start"),
+        r"software\microsoft\directx\usergpupreferences" => hive == Hive::Hkcu && string && is_exe_path(name),
+        r"software\microsoft\windows\currentversion\explorer\startupapproved\run" => {
+            (hive == Hive::Hkcu || hive == Hive::Hklm) && flag
+        }
+        r"software\microsoft\windows\currentversion\explorer\startupapproved\run32" => {
+            hive == Hive::Hklm && flag
+        }
+        _ => false,
+    }
+}
+
+fn is_exe_path(s: &str) -> bool {
+    let p = Path::new(s);
+    p.is_absolute() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+}
+
+fn is_guid(s: &str) -> bool {
+    s.len() == 36 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// Lexically resolves `.` and `..`; returns None when the path climbs above
+/// its own root, which no legitimate Startup-folder path ever does.
+fn normalize(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None; // climbed above the root: not a real path
+                }
+            }
+            Component::Normal(n) => out.push(n),
+        }
+    }
+    Some(out)
+}
+
+fn starts_with_ci(path: &Path, root: &Path) -> bool {
+    let mut a = path.components();
+    let mut b = root.components();
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return true,
+            // The path ended before the root did: it is an ancestor of the
+            // Startup folder, not inside it.
+            (None, Some(_)) => return false,
+            (Some(_), None) => return true,
+            (Some(x), Some(y)) => {
+                if !x.as_os_str().to_string_lossy().eq_ignore_ascii_case(&y.as_os_str().to_string_lossy()) {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+/// File targets may only ever point inside the two Startup folders.
+fn inside_startup(path: &str) -> bool {
+    let Some(p) = normalize(Path::new(path)) else { return false };
+    let (user, common) = startup_folder_dirs();
+    [user, common].iter().any(|root| {
+        // An empty root (no APPDATA on this machine) must not match everything.
+        root.is_absolute()
+            && normalize(root).is_some_and(|r| starts_with_ci(&p, &r))
+    })
+}
+
 fn write_verified(sys: &dyn System, target: &Target, value: &Value) -> Result<()> {
+    validate(target, value)?;
     sys.write(target, value)?;
     let got = sys.read(target)?;
     if got != *value {
@@ -289,8 +459,15 @@ pub mod tests {
         }
     }
 
+    /// Points at one of the three registry values the Fake tests toggle; the
+    /// journal validates targets, so fixtures must use real KONE targets too.
     fn t(n: &str) -> Target {
-        reg(Hive::Hkcu, "k", n)
+        let (path, name) = match n {
+            "a" => (r"Software\Microsoft\GameBar", "AutoGameModeEnabled"),
+            "b" => (r"System\GameConfigStore", "GameDVR_Enabled"),
+            _ => (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"),
+        };
+        reg(Hive::Hkcu, path, name)
     }
 
     #[test]
@@ -365,5 +542,127 @@ pub mod tests {
             .unwrap()
             .is_none());
         assert!(j.operations().unwrap().is_empty());
+    }
+
+    #[test]
+    fn forged_targets_are_refused_before_any_write() {
+        let (sys, j) = (Fake::default(), Journal::memory().unwrap());
+        let id = j
+            .apply(&sys, "x", "X", vec![(t("a"), Value::Dword(1))])
+            .unwrap()
+            .unwrap();
+        // What an attacker would plant in the database file: a well-formed
+        // row that points an elevated undo at an arbitrary key.
+        let forged = vec![Change {
+            target: reg(
+                Hive::Hklm,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+                "Shell",
+            ),
+            before: Value::Str("explorer.exe".into()),
+            after: Value::Str(r"C:\evil\payload.exe".into()),
+        }];
+        assert!(validate(&forged[0].target, &forged[0].after).is_err());
+        assert!(write_verified(&sys, &forged[0].target, &forged[0].after).is_err());
+        let json = serde_json::to_string(&forged).unwrap();
+        j.0.execute("UPDATE ops SET changes=?1 WHERE id=?2", params![json, id])
+            .unwrap();
+        // The forged row never surfaces, so it is never listed and never
+        // undone; nothing was written for it either way.
+        assert!(j.operations().unwrap().is_empty());
+        assert!(j.rollback(&sys, id).is_err());
+        assert!(!sys.values.borrow().iter().any(|(t, _)| match t {
+            Target::Reg { path, .. } => path.contains("Winlogon"),
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn registry_writes_are_allowlisted() {
+        let ok = [
+            (
+                Hive::Hklm,
+                r"SYSTEM\CurrentControlSet\Services\SysMain",
+                "Start",
+                Value::Dword(3),
+            ),
+            (
+                Hive::Hkcu,
+                r"Control Panel\Mouse",
+                "MouseSpeed",
+                Value::Str("0".into()),
+            ),
+        ];
+        for (h, p, n, v) in ok {
+            assert!(validate(&reg(h, p, n), &v).is_ok(), "{p} {n}");
+        }
+        let bad = [
+            // Keys KONE never writes.
+            (
+                Hive::Hklm,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+                "Shell",
+                Value::Str("x".into()),
+            ),
+            (
+                Hive::Hkcu,
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                "evil",
+                Value::Str("x".into()),
+            ),
+            (
+                Hive::Hklm,
+                r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters",
+                "Start",
+                Value::Dword(4),
+            ),
+            // Right key, wrong value name or kind.
+            (
+                Hive::Hkcu,
+                r"Control Panel\Mouse",
+                "MouseThreshold9",
+                Value::Str("0".into()),
+            ),
+            (
+                Hive::Hkcu,
+                r"Control Panel\Mouse",
+                "MouseSpeed",
+                Value::Bytes(vec![1]),
+            ),
+            (
+                Hive::Hklm,
+                r"SYSTEM\CurrentControlSet\Services\SysMain",
+                "Start",
+                Value::Str("3".into()),
+            ),
+        ];
+        for (h, p, n, v) in bad {
+            assert!(validate(&reg(h, p, n), &v).is_err(), "{p} {n}");
+        }
+    }
+
+    #[test]
+    fn file_targets_stay_in_the_startup_folders() {
+        let escape = Target::File {
+            path: std::env::temp_dir().join("kone-escape.lnk").display().to_string(),
+        };
+        assert!(validate(&escape, &Value::Bytes(b"lnk".to_vec())).is_err());
+        assert!(validate(&escape, &Value::Absent).is_err());
+
+        let (user, _) = startup_folder_dirs();
+        assert!(user.is_absolute(), "APPDATA must be set for this test");
+        let inside = Target::File {
+            path: user.join("kone-test.lnk").display().to_string(),
+        };
+        assert!(validate(&inside, &Value::Bytes(vec![0; 16])).is_ok());
+        assert!(validate(&inside, &Value::Dword(1)).is_err());
+        assert!(
+            validate(&inside, &Value::Bytes(vec![0; STARTUP_MAX_BYTES as usize + 1])).is_err()
+        );
+        // ".." cannot climb out of the folder either.
+        let climb = Target::File {
+            path: user.join(r"..\..\kone-escape.lnk").display().to_string(),
+        };
+        assert!(validate(&climb, &Value::Bytes(b"lnk".to_vec())).is_err());
     }
 }

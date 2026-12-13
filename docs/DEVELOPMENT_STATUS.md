@@ -84,6 +84,15 @@ as check-run annotations via `.github/report.sh` because direct log downloads ar
   vanished folders, launcher/uninstall/redist names and duplicates; retail `GTA5.exe` folders
   get an exe so the GPU profile applies. `discover()` takes the registry pairs as a parameter
   so tests stay hermetic. Three games tests green in CI together with the whole pipeline.
+- **2026-12-12 — Arena: P0, journal tamper-proofing** (audit repair): the journal lives in the
+  user's AppData while KONE may run elevated, so its rows were untrusted input — a forged row
+  could aim the elevated undo at any registry key or file. Every write (apply and undo) now
+  passes `engine::validate`: a registry allowlist of exactly the (hive, key, value) triples
+  KONE produces with expected value kinds, file targets confined to the Startup folders with
+  lexical `..` resolution and the 64 KB cap, GUID checks for DNS/power targets. `operations()`
+  drops rows whose targets fail validation, so a forged row is never listed, shown or undone.
+  Tests: forged Winlogon row refused and invisible, allowlist accept/reject table, file escape
+  and traversal attempts. New writes must be added to the allowlist deliberately.
 - Next: per-game recommended settings (ROADMAP), then IPv6/adapter settings.
 
 ## Known gaps and blockers
