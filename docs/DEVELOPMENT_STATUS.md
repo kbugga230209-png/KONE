@@ -26,7 +26,7 @@ as check-run annotations via `.github/report.sh` because direct log downloads ar
 | Change engine (backup → write → verify → undo) | complete | unit (5 tests) + CI + Windows round-trip test |
 | Optimization catalog (11 tweaks, 5 presets, recommendation) | complete | unit (3 tests) + Windows round-trip test |
 | Game discovery (Steam, Epic, Roblox, Minecraft, VALORANT, GOG, EA, Origin, Ubisoft, Rockstar) | complete | unit (3 tests) + CI |
-| Game profiles (per-game GPU preference + tweaks) | complete | UI test + Windows round-trip test |
+| Game profiles (per-game GPU preference only; globals live on the Tweaks screen) | complete | UI test + Windows round-trip test |
 | Network (ping/jitter/loss, DNS bench, DNS change, diagnostics) | complete | unit (4 tests) + Windows round-trip test (DNS) |
 | Input (report-rate estimate, Input tweaks) | complete | UI test; report-rate itself observed only manually |
 | Processes (list, end, protected rules) | complete | unit (1 test) + UI test |
@@ -39,7 +39,7 @@ as check-run annotations via `.github/report.sh` because direct log downloads ar
 | Hardware/monitoring (CPU, RAM, GPU, disks, adapters) | complete | CI + UI test; GPU memory fallback caveat in handoff §8.6 |
 | Admin elevation flow | complete (code) | UI test only; UAC prompt never observed outside CI |
 | Frontend suite (2 tests) | complete | green locally and in CI |
-| CI workflows | green on this branch (frontend, windows, audit jobs) | Actions run 48962029670, all steps listed below |
+| CI workflows | green on this branch (frontend, windows, audit jobs) | Actions run 49076871679 (latest; 48962029670 was the first full green) |
 | IPv6 DNS, adapter settings, PresentMon bundling, code signing | not started | ROADMAP |
 
 ## Verified results — 2026-12-12 (branch `arena/bdacb22c-kone`)
@@ -93,6 +93,36 @@ as check-run annotations via `.github/report.sh` because direct log downloads ar
   drops rows whose targets fail validation, so a forged row is never listed, shown or undone.
   Tests: forged Winlogon row refused and invisible, allowlist accept/reject table, file escape
   and traversal attempts. New writes must be added to the allowlist deliberately.
+  Residual risk (documented, not fixed): the journal file itself is not ACL'd or signed —
+  validation bounds what a tampered row can do, it does not detect tampering.
+- **2026-12-13 — Arena: P1, profile semantics** (audit repair): a game profile now holds only
+  the per-app GPU preference — global optimizations stay on the Optimizations screen — and it
+  lands as one journal entry, so undoing that entry restores the whole profile. Older saved
+  profiles carrying a `tweaks` list load fine (serde ignores the field); the Gaming screen
+  lost its per-game tweak checkboxes and says where the global ones live.
+- **2026-12-13 — Arena: P1, Steam/Riot/Roblox discovery** (audit repair): Steam's real path
+  comes from `HKCU\Software\Valve\Steam\SteamPath` (Program Files is only the fallback);
+  Riot roots are probed (`C:\Riot Games` plus the Program Files variants) and League of
+  Legends is listed beside VALORANT; Roblox additionally checks the Microsoft Store package
+  layout (`Packages\ROBLOXROBLOX_*\LocalCache`), first install with a player executable wins.
+  Tests: second Steam library through `libraryfolders.vdf`, VALORANT + League of Legends with
+  client exe, desktop Roblox exactly once, Store-only machine.
+- **2026-12-13 — Arena: P2, diagnostics and benchmarking** (audit repair): "Name lookup" in
+  Connection diagnostics timed an ICMP ping to example.com — a DNS failure and an ICMP
+  failure looked identical. It now calls the new `lookup` command (real system name
+  resolution; an unresolvable name is an error, not loss), each diagnose step reports its own
+  failure instead of aborting the run, and DNS bench rows show lookup times with a `failed`
+  count rather than ping's jitter/loss wording. `parse_presentmon` now counts only the
+  busiest process when a capture mixes game and overlay, and drops >10 s stall artifacts
+  before computing statistics (two tests pin this; the original fixture passes unchanged).
+  The temp cleaner errors (with the path) on an unreadable top-level folder instead of
+  reporting zero files, and counts per-entry problems as skipped.
+- **2026-12-13 — Arena: P3, full Windows verification** (audit repair): GitHub Actions run
+  `49076871679` — all jobs green: `cargo fmt`, `clippy -D warnings`, all unit tests (now 30),
+  the ignored round-trip on the real runner (every tweak, GPU, startup approval, the new
+  Startup-folder `Target::File` fixture, DNS), Tauri release build + smoke + artifact,
+  `cargo audit`, full frontend suite (format, lint, tests, build, npm audit). This is the
+  checklist the audit asked for; physical-PC verification by a human is still outstanding.
 - Next: per-game recommended settings (ROADMAP), then IPv6/adapter settings.
 
 ## Known gaps and blockers

@@ -216,12 +216,21 @@ Completed on this branch (each with CI verification):
    parameter so tests stay hermetic. Three games tests green with the whole pipeline
    (run 48966866568).
 
+8. ✅ **Audit repairs P0–P3** (2026-12-12/13): P0 journal write-surface validation
+   (`engine::validate` + forged-row filtering in `operations()`); P1 profiles hold only
+   per-game settings with one-entry rollback; P1 Steam registry path, League of Legends,
+   Store-layout Roblox; P2 diagnostics separate DNS from ICMP (`lookup` command, layered
+   diagnose steps, DNS result wording), PresentMon busiest-process + stall filtering, temp
+   cleaner errors instead of silent zeros; P3 full verification run `49076871679` green
+   (fmt, clippy, all tests, round-trip, Tauri build + smoke, audit, frontend). Details in
+   DEVELOPMENT_STATUS.md milestones.
+
 Next tasks, in order:
 
-8. **Merge this PR to main** so `main` carries the green CI, then evaluate the open Dependabot
+9. **Merge this PR to main** so `main` carries the green CI, then evaluate the open Dependabot
    majors one at a time.
-9. **Per-game recommended settings** (ROADMAP) for the detected titles, then **scheduled-task
-   startup entries**, then **IPv6 DNS**, then adapter settings — each with a Windows
-   round-trip test.
-10. **Physical Windows verification** by a human (ROADMAP first bullet) — nothing in CI replaces
+10. **Per-game recommended settings** (ROADMAP) for the detected titles, then **scheduled-task
+    startup entries**, then **IPv6 DNS**, then adapter settings — each with a Windows
+    round-trip test.
+11. **Physical Windows verification** by a human (ROADMAP first bullet) — nothing in CI replaces
     this; record results in DEVELOPMENT_STATUS.md.
