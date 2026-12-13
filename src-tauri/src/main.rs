@@ -396,11 +396,13 @@ fn set_startup(app: State<App>, approval: Target, enabled: bool) -> Res<()> {
         .map_err(err)
 }
 
+/// A profile holds only what is specific to one game. System-wide
+/// optimizations belong to the Tweaks screen; older saved profiles may
+/// still carry a `tweaks` list, which serde ignores.
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct Profile {
     exe: String,
     high_gpu: bool,
-    tweaks: Vec<String>,
 }
 
 fn saved_games(journal: &Journal) -> Res<Vec<games::Game>> {
@@ -451,7 +453,9 @@ fn add_game(app: State<App>, name: String, exe: String) -> Res<()> {
         .map_err(err)
 }
 
-/// Applies a game profile: the Windows per-app GPU preference plus the chosen tweaks.
+/// Applies a game profile: the Windows per-app GPU preference. A profile
+/// only ever holds per-game settings, and everything it changes lands as
+/// one journal entry, so undoing that entry restores the whole profile.
 #[tauri::command(async)]
 fn apply_profile(app: State<App>, name: String, profile: Profile) -> Res<Vec<Outcome>> {
     let mut out = Vec::new();
@@ -482,7 +486,6 @@ fn apply_profile(app: State<App>, name: String, profile: Profile) -> Res<Vec<Out
             },
         });
     }
-    out.extend(apply_tweaks(app, profile.tweaks)?);
     Ok(out)
 }
 

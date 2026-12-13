@@ -56,7 +56,7 @@ export type Stats = {
   jitter_ms?: number;
 };
 export type Game = { name: string; source: string; dir: string; exe?: string; launch?: string; tip?: string };
-export type Profile = { exe: string; high_gpu: boolean; tweaks: string[] };
+export type Profile = { exe: string; high_gpu: boolean };
 export type Process = {
   pid: number;
   name: string;

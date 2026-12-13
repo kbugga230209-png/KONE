@@ -1,21 +1,18 @@
 import { useState } from "react";
-import type { Game, Outcome, Profile, Tweak } from "../types";
+import type { Game, Outcome, Profile } from "../types";
 import { Button, invoke, Panel, Status, useActions, useLoad } from "../ui";
 import { summarize } from "./Optimizations";
 
 export default function Gaming() {
   const games = useLoad<Game[]>("list_games");
-  const tweaks = useLoad<Tweak[]>("list_tweaks");
   const saved = useLoad<string | null>("get_setting", { key: "profiles" });
   const [edits, setEdits] = useState<Record<string, Profile>>({});
   const [name, setName] = useState("");
   const [exe, setExe] = useState("");
   const { ask, run, busy } = useActions();
   const profiles: Record<string, Profile> = { ...JSON.parse(saved.data ?? "{}"), ...edits };
-  const options = (tweaks.data ?? []).filter((t) => t.state !== "unsupported");
 
-  const profileFor = (g: Game): Profile =>
-    profiles[g.name] ?? { exe: g.exe ?? "", high_gpu: !!g.exe, tweaks: ["game_mode"] };
+  const profileFor = (g: Game): Profile => profiles[g.name] ?? { exe: g.exe ?? "", high_gpu: !!g.exe };
 
   const save = (g: Game, profile: Profile) => {
     setEdits((e) => ({ ...e, [g.name]: profile }));
@@ -27,21 +24,15 @@ export default function Gaming() {
   const apply = (g: Game) =>
     run(async () => {
       const p = { ...profileFor(g), exe: g.exe ?? "", high_gpu: !!g.exe && profileFor(g).high_gpu };
-      const names = p.tweaks.map((id) => options.find((t) => t.id === id)?.title ?? id);
-      const lines = [
-        ...(p.high_gpu ? [`Set Windows graphics preference “High performance” for ${p.exe}`] : []),
-        ...names,
-      ];
-      if (!lines.length) return "This profile has nothing to apply";
+      if (!p.high_gpu) return "This profile has nothing to apply";
       if (
         !(await ask(
           `Apply profile for ${g.name}`,
-          lines.map((l) => <div key={l}>{l}</div>),
+          <div>Set Windows graphics preference “High performance” for {p.exe}</div>,
         ))
       )
         return;
       const results = await invoke<Outcome[]>("apply_profile", { name: g.name, profile: p });
-      await tweaks.reload();
       return summarize(results);
     });
 
@@ -75,25 +66,10 @@ export default function Gaming() {
                   />{" "}
                   Prefer high-performance GPU {!g.exe && "(executable not found)"}
                 </label>
-                <div className="flex flex-wrap gap-x-4">
-                  {options.map((t) => (
-                    <label key={t.id}>
-                      <input
-                        type="checkbox"
-                        checked={p.tweaks.includes(t.id)}
-                        onChange={(e) =>
-                          save(g, {
-                            ...p,
-                            tweaks: e.target.checked
-                              ? [...p.tweaks, t.id]
-                              : p.tweaks.filter((x) => x !== t.id),
-                          })
-                        }
-                      />{" "}
-                      {t.title}
-                    </label>
-                  ))}
-                </div>
+                <p className="text-mute text-xs">
+                  A profile holds only what applies to this game. System-wide optimizations live on the
+                  Optimizations screen, and undoing the profile restores everything it changed in one step.
+                </p>
                 <div className="flex gap-2">
                   <Button primary disabled={busy} onClick={() => apply(g)}>
                     Apply profile
