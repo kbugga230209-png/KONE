@@ -42,7 +42,11 @@ fn every_change_applies_and_restores() {
     let startup = system::startup_approval(Hive::Hkcu, false, "kone-test");
     round_trip(&journal, "startup", vec![(startup, system::startup_value(false))]);
 
-    let file = std::env::temp_dir().join("kone-startup-test.lnk");
+    // File targets are validated to the Startup folders, so the fixture
+    // lives there: a real shortcut-shaped file, backed up, deleted, and
+    // restored by the journal like any user's entry would be.
+    let (startup_dir, _) = system::startup_folder_dirs();
+    let file = startup_dir.join("kone-roundtrip-test.lnk");
     std::fs::write(&file, b"kone-backup-bytes").unwrap();
     round_trip(
         &journal,
