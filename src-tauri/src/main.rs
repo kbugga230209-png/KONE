@@ -509,6 +509,13 @@ fn ping(host: String, count: u32) -> Res<net::Stats> {
     net::ping(&host, count).map_err(err)
 }
 
+/// Times system name resolution — the DNS half of the diagnostics, kept
+/// separate from ICMP ping so a failure names the layer that failed.
+#[tauri::command(async)]
+fn lookup(domain: String) -> Res<net::Stats> {
+    net::lookup(&domain).map_err(err)
+}
+
 #[tauri::command(async)]
 fn dns_bench(current: Vec<String>) -> Vec<Json> {
     let mut servers: Vec<(String, String)> = current
@@ -608,7 +615,10 @@ fn kill_process(app: State<App>, pid: u32, started: u64) -> Res<()> {
 
 #[tauri::command(async)]
 fn temp_files(app: State<App>, delete: bool) -> Res<system::TempReport> {
-    let report = system::clean_temp(&std::env::temp_dir(), Duration::from_secs(24 * 3600), delete);
+    // An unreadable temp folder surfaces as an error instead of "0 files".
+    let report =
+        system::clean_temp(&std::env::temp_dir(), Duration::from_secs(24 * 3600), delete)
+            .map_err(err)?;
     if delete {
         app.journal()?
             .log(&format!(
@@ -734,6 +744,7 @@ fn main() {
             apply_profile,
             launch_game,
             ping,
+            lookup,
             dns_bench,
             set_dns,
             processes,

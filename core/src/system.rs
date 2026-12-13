@@ -228,22 +228,45 @@ pub struct TempReport {
 }
 
 /// Counts, or with `delete` removes, files older than `min_age`. Never follows links or junctions.
-pub fn clean_temp(dir: &Path, min_age: Duration, delete: bool) -> TempReport {
+/// The top-level folder must be readable: an unreadable folder is an error,
+/// not a report of zero files. Per-entry problems (in use, unreadable
+/// subfolders) are counted as `skipped` so they stay visible too.
+pub fn clean_temp(dir: &Path, min_age: Duration, delete: bool) -> Result<TempReport> {
+    scan_temp(dir, min_age, delete)
+}
+
+fn scan_temp(dir: &Path, min_age: Duration, delete: bool) -> Result<TempReport> {
+    let entries =
+        std::fs::read_dir(dir).with_context(|| format!("Cannot read {}", dir.display()))?;
     let mut r = TempReport::default();
-    let Ok(entries) = std::fs::read_dir(dir) else { return r };
-    for e in entries.flatten() {
-        let Ok(kind) = e.file_type() else { continue };
+    for e in entries {
+        let Ok(e) = e else {
+            r.skipped += 1;
+            continue;
+        };
+        let Ok(kind) = e.file_type() else {
+            r.skipped += 1;
+            continue;
+        };
         if kind.is_symlink() {
             continue;
         }
         if kind.is_dir() {
-            let sub = clean_temp(&e.path(), min_age, delete);
-            r.files += sub.files;
-            r.bytes += sub.bytes;
-            r.skipped += sub.skipped;
+            match scan_temp(&e.path(), min_age, delete) {
+                Ok(sub) => {
+                    r.files += sub.files;
+                    r.bytes += sub.bytes;
+                    r.skipped += sub.skipped;
+                }
+                // An unreadable subfolder is counted, never swallowed.
+                Err(_) => r.skipped += 1,
+            }
             continue;
         }
-        let Ok(meta) = e.metadata() else { continue };
+        let Ok(meta) = e.metadata() else {
+            r.skipped += 1;
+            continue;
+        };
         let old = meta
             .modified()
             .ok()
@@ -259,7 +282,7 @@ pub fn clean_temp(dir: &Path, min_age: Duration, delete: bool) -> TempReport {
             r.bytes += meta.len();
         }
     }
-    r
+    Ok(r)
 }
 
 pub fn create_restore_point() -> Result<()> {
@@ -281,18 +304,46 @@ pub struct Sample {
     pub frame_ms: Option<f64>,
 }
 
-/// Frame statistics from a PresentMon CSV (column MsBetweenPresents or FrameTime).
+/// Frame statistics from a PresentMon CSV (column MsBetweenPresents or
+/// FrameTime). A capture may hold several processes (game plus overlay);
+/// only the busiest one is counted, and values that can only be artifacts —
+/// stalls from an alt-tabbed or minimized window — are dropped before the
+/// statistics are computed.
 pub fn parse_presentmon(csv: &str) -> Result<Sample> {
     let mut lines = csv.lines();
     let header = lines.next().context("Empty file")?.trim_start_matches('\u{feff}');
-    let col = header
-        .split(',')
-        .position(|h| ["msbetweenpresents", "frametime"].contains(&h.trim().trim_matches('"').to_lowercase().as_str()))
+    let cols: Vec<&str> = header.split(',').map(|h| h.trim().trim_matches('"')).collect();
+    let find = |names: &[&str]| {
+        cols.iter()
+            .position(|h| names.contains(&h.to_lowercase().as_str()))
+    };
+    let col = find(&["msbetweenpresents", "frametime"])
         .context("Not a PresentMon capture: no MsBetweenPresents or FrameTime column")?;
-    let mut ms: Vec<f64> = lines
-        .filter_map(|l| l.split(',').nth(col)?.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v > 0.0)
+    let proc = find(&["processname", "application"]);
+    let mut rows: Vec<(&str, f64)> = lines
+        .filter_map(|l| {
+            let fields: Vec<&str> = l.split(',').collect();
+            let v: f64 = fields.get(col)?.trim().trim_matches('"').parse().ok()?;
+            if !v.is_finite() || v <= 0.0 || v > 10_000.0 {
+                return None;
+            }
+            let name = proc.and_then(|p| fields.get(p)).map(|s| s.trim().trim_matches('"'));
+            Some((name.unwrap_or_default(), v))
+        })
         .collect();
+    if proc.is_some() {
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for (p, _) in &rows {
+            match counts.iter_mut().find(|c| c.0 == *p) {
+                Some(c) => c.1 += 1,
+                None => counts.push((*p, 1)),
+            }
+        }
+        if let Some(top) = counts.iter().max_by_key(|c| c.1).map(|c| c.0) {
+            rows.retain(|(p, _)| p == top);
+        }
+    }
+    let mut ms: Vec<f64> = rows.into_iter().map(|(_, v)| v).collect();
     if ms.len() < 100 {
         bail!("Need at least 100 frames, found {}", ms.len());
     }
@@ -342,11 +393,20 @@ mod tests {
         std::fs::write(outside.join("keep"), "x").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, temp.join("link")).unwrap();
-        assert_eq!(clean_temp(&temp, Duration::from_secs(3600), true).files, 0);
-        let r = clean_temp(&temp, Duration::ZERO, true);
+        assert_eq!(
+            clean_temp(&temp, Duration::from_secs(3600), true).unwrap().files,
+            0
+        );
+        let r = clean_temp(&temp, Duration::ZERO, true).unwrap();
         assert_eq!((r.files, r.bytes), (1, 4));
         assert!(outside.join("keep").exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unreadable_temp_folder_is_an_error_not_zero_files() {
+        let missing = std::env::temp_dir().join(format!("kone-missing-{}", std::process::id()));
+        assert!(clean_temp(&missing, Duration::ZERO, false).is_err());
     }
 
     #[test]
@@ -379,5 +439,29 @@ mod tests {
         assert!((s.avg_fps.unwrap() - 96.15).abs() < 0.1);
         assert!((s.low_1pct_fps.unwrap() - 20.0).abs() < 0.01);
         assert!(parse_presentmon("a,b\n1,2").is_err());
+    }
+
+    #[test]
+    fn presentmon_counts_only_the_busiest_process() {
+        let mut csv = String::from("Application,MsBetweenPresents\n");
+        for _ in 0..200 {
+            csv += "game.exe,10\n";
+        }
+        for _ in 0..50 {
+            csv += "overlay.exe,50\n";
+        }
+        let s = parse_presentmon(&csv).unwrap();
+        assert!((s.avg_fps.unwrap() - 100.0).abs() < 0.1, "{s:?}");
+    }
+
+    #[test]
+    fn presentmon_drops_stall_artifacts() {
+        let mut csv = String::from("Application,MsBetweenPresents\n");
+        for _ in 0..150 {
+            csv += "g.exe,10\n";
+        }
+        csv += "g.exe,99999\n"; // an alt-tabbed window, not a frame
+        let s = parse_presentmon(&csv).unwrap();
+        assert!((s.avg_fps.unwrap() - 100.0).abs() < 0.1, "{s:?}");
     }
 }

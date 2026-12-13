@@ -424,11 +424,7 @@ mod tests {
         std::fs::create_dir_all(root.join("riot/League of Legends")).unwrap();
         std::fs::write(root.join("riot/League of Legends/LeagueClient.exe"), b"MZ").unwrap();
         std::fs::create_dir_all(root.join("local/Roblox/Versions/version-1")).unwrap();
-        std::fs::write(
-            root.join("local/Roblox/Versions/version-1/RobloxPlayerBeta.exe"),
-            b"MZ",
-        )
-        .unwrap();
+        std::fs::write(root.join("local/Roblox/Versions/version-1/RobloxPlayerBeta.exe"), b"MZ").unwrap();
         let make = |local: PathBuf| Roots {
             steam: root.join("Steam"),
             epic: root.join("epic"),

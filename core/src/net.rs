@@ -2,7 +2,7 @@
 use crate::system::{powershell_json, run_any};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Serialize)]
@@ -66,6 +66,27 @@ pub fn ping(host: &str, count: u32) -> Result<Stats> {
         times.extend(reply_ms(&out));
     }
     Ok(stats(count, &times))
+}
+
+/// Times real system name resolution — the DNS step every game and browser
+/// runs before connecting, deliberately separate from ICMP ping. Three
+/// samples; an unresolvable name is an error, not packet loss.
+pub fn lookup(domain: &str) -> Result<Stats> {
+    if domain.is_empty() || !domain.chars().all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c)) {
+        bail!("Invalid host name");
+    }
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let start = Instant::now();
+        let addrs = (domain, 0u16).to_socket_addrs().collect::<Result<Vec<_>, _>>()?;
+        if !addrs.is_empty() {
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    if times.is_empty() {
+        bail!("Could not resolve {domain}");
+    }
+    Ok(stats(3, &times))
 }
 
 fn dns_query(domain: &str, id: u16) -> Vec<u8> {
@@ -151,6 +172,15 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn lookup_times_name_resolution_not_icmp() {
+        // localhost resolves from the hosts file: no network needed.
+        let s = lookup("localhost").unwrap();
+        assert_eq!(s.received, 3);
+        assert!(s.avg_ms.is_some());
+        assert!(lookup("").is_err());
+    }
+
     fn dns_test_times_replies_from_a_local_server() {
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         let addr = server.local_addr().unwrap();
