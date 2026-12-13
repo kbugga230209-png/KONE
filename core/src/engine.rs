@@ -315,9 +315,7 @@ fn reg_allowed(hive: Hive, path: &str, name: &str, value: &Value) -> bool {
         r"software\microsoft\windows\currentversion\gamedvr" => hive == Hive::Hkcu && dword && is("appcaptureenabled"),
         r"system\currentcontrolset\control\graphicsdrivers" => hive == Hive::Hklm && dword && is("hwschmode"),
         r"control panel\mouse" => {
-            hive == Hive::Hkcu
-                && string
-                && matches!(n.as_str(), "mousespeed" | "mousethreshold1" | "mousethreshold2")
+            hive == Hive::Hkcu && string && matches!(n.as_str(), "mousespeed" | "mousethreshold1" | "mousethreshold2")
         }
         r"control panel\accessibility\stickykeys" => hive == Hive::Hkcu && string && is("flags"),
         r"software\microsoft\windows\currentversion\themes\personalize" => {
@@ -334,9 +332,7 @@ fn reg_allowed(hive: Hive, path: &str, name: &str, value: &Value) -> bool {
         r"software\microsoft\windows\currentversion\explorer\startupapproved\run" => {
             (hive == Hive::Hkcu || hive == Hive::Hklm) && flag
         }
-        r"software\microsoft\windows\currentversion\explorer\startupapproved\run32" => {
-            hive == Hive::Hklm && flag
-        }
+        r"software\microsoft\windows\currentversion\explorer\startupapproved\run32" => hive == Hive::Hklm && flag,
         _ => false,
     }
 }
@@ -380,7 +376,11 @@ fn starts_with_ci(path: &Path, root: &Path) -> bool {
             (None, Some(_)) => return false,
             (Some(_), None) => return true,
             (Some(x), Some(y)) => {
-                if !x.as_os_str().to_string_lossy().eq_ignore_ascii_case(&y.as_os_str().to_string_lossy()) {
+                if !x
+                    .as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&y.as_os_str().to_string_lossy())
+                {
                     return false;
                 }
             }
@@ -390,12 +390,13 @@ fn starts_with_ci(path: &Path, root: &Path) -> bool {
 
 /// File targets may only ever point inside the two Startup folders.
 fn inside_startup(path: &str) -> bool {
-    let Some(p) = normalize(Path::new(path)) else { return false };
+    let Some(p) = normalize(Path::new(path)) else {
+        return false;
+    };
     let (user, common) = startup_folder_dirs();
     [user, common].iter().any(|root| {
         // An empty root (no APPDATA on this machine) must not match everything.
-        root.is_absolute()
-            && normalize(root).is_some_and(|r| starts_with_ci(&p, &r))
+        root.is_absolute() && normalize(root).is_some_and(|r| starts_with_ci(&p, &r))
     })
 }
 
@@ -465,7 +466,10 @@ pub mod tests {
         let (path, name) = match n {
             "a" => (r"Software\Microsoft\GameBar", "AutoGameModeEnabled"),
             "b" => (r"System\GameConfigStore", "GameDVR_Enabled"),
-            _ => (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled"),
+            _ => (
+                r"Software\Microsoft\Windows\CurrentVersion\GameDVR",
+                "AppCaptureEnabled",
+            ),
         };
         reg(Hive::Hkcu, path, name)
     }
@@ -586,12 +590,7 @@ pub mod tests {
                 "Start",
                 Value::Dword(3),
             ),
-            (
-                Hive::Hkcu,
-                r"Control Panel\Mouse",
-                "MouseSpeed",
-                Value::Str("0".into()),
-            ),
+            (Hive::Hkcu, r"Control Panel\Mouse", "MouseSpeed", Value::Str("0".into())),
         ];
         for (h, p, n, v) in ok {
             assert!(validate(&reg(h, p, n), &v).is_ok(), "{p} {n}");
@@ -623,12 +622,7 @@ pub mod tests {
                 "MouseThreshold9",
                 Value::Str("0".into()),
             ),
-            (
-                Hive::Hkcu,
-                r"Control Panel\Mouse",
-                "MouseSpeed",
-                Value::Bytes(vec![1]),
-            ),
+            (Hive::Hkcu, r"Control Panel\Mouse", "MouseSpeed", Value::Bytes(vec![1])),
             (
                 Hive::Hklm,
                 r"SYSTEM\CurrentControlSet\Services\SysMain",
@@ -656,9 +650,7 @@ pub mod tests {
         };
         assert!(validate(&inside, &Value::Bytes(vec![0; 16])).is_ok());
         assert!(validate(&inside, &Value::Dword(1)).is_err());
-        assert!(
-            validate(&inside, &Value::Bytes(vec![0; STARTUP_MAX_BYTES as usize + 1])).is_err()
-        );
+        assert!(validate(&inside, &Value::Bytes(vec![0; STARTUP_MAX_BYTES as usize + 1])).is_err());
         // ".." cannot climb out of the folder either.
         let climb = Target::File {
             path: user.join(r"..\..\kone-escape.lnk").display().to_string(),
