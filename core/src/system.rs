@@ -336,7 +336,7 @@ pub fn parse_presentmon(csv: &str) -> Result<Sample> {
             }
         }
         if let Some(top) = counts.iter().max_by_key(|c| c.1).map(|c| c.0) {
-            rows.retain(|(p, _)| p == top);
+            rows.retain(|(p, _)| *p == top);
         }
     }
     let mut ms: Vec<f64> = rows.into_iter().map(|(_, v)| v).collect();

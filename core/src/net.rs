@@ -78,7 +78,7 @@ pub fn lookup(domain: &str) -> Result<Stats> {
     let mut times = Vec::new();
     for _ in 0..3 {
         let start = Instant::now();
-        let addrs = (domain, 0u16).to_socket_addrs().collect::<Result<Vec<_>, _>>()?;
+        let addrs: Vec<_> = (domain, 0u16).to_socket_addrs()?.collect();
         if !addrs.is_empty() {
             times.push(start.elapsed().as_secs_f64() * 1000.0);
         }
@@ -172,7 +172,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn lookup_times_name_resolution_not_icmp() {
         // localhost resolves from the hosts file: no network needed.
         let s = lookup("localhost").unwrap();
@@ -181,6 +180,7 @@ mod tests {
         assert!(lookup("").is_err());
     }
 
+    #[test]
     fn dns_test_times_replies_from_a_local_server() {
         let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         let addr = server.local_addr().unwrap();
