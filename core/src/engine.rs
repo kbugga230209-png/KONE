@@ -267,16 +267,20 @@ pub fn validate(target: &Target, value: &Value) -> Result<()> {
                 bail!("file target is outside the Startup folders: {path}");
             }
         }
+        // Absent is allowed everywhere: restoring "this setting did not
+        // exist" deletes it. The Windows writer still refuses kinds a
+        // target cannot hold, so this only widens what undo may attempt.
         Target::Dns { guid } => {
             if !is_guid(guid.trim_matches(['{', '}'])) {
                 bail!("not a GUID: {guid}");
             }
-            if !matches!(value, Value::Str(_)) {
+            if !matches!(value, Value::Str(_) | Value::Absent) {
                 bail!("DNS servers are a string");
             }
         }
         Target::PowerPlan => match value {
             Value::Str(id) if is_guid(id.trim_matches(['{', '}'])) => {}
+            Value::Absent => {}
             _ => bail!("a power plan id is a GUID"),
         },
         Target::PowerSetting { scheme, sub, setting } => {
@@ -285,7 +289,7 @@ pub fn validate(target: &Target, value: &Value) -> Result<()> {
                     bail!("not a GUID: {guid}");
                 }
             }
-            if !matches!(value, Value::Dword(_)) {
+            if !matches!(value, Value::Dword(_) | Value::Absent) {
                 bail!("a power setting value is a number");
             }
         }

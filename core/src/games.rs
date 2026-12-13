@@ -363,8 +363,11 @@ mod tests {
         std::fs::create_dir_all(&apps).unwrap();
         std::fs::create_dir_all(root.join("epic")).unwrap();
         std::fs::create_dir_all(root.join("roaming/.minecraft")).unwrap();
-        let lib2 = root.join("lib2/steamapps");
-        std::fs::create_dir_all(&lib2).unwrap();
+        // A second library: the VDF path is the library root, which steam()
+        // joins with steamapps itself.
+        let lib2 = root.join("lib2");
+        let lib2_apps = lib2.join("steamapps");
+        std::fs::create_dir_all(&lib2_apps).unwrap();
         std::fs::write(
             apps.join("libraryfolders.vdf"),
             format!(
@@ -379,7 +382,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            lib2.join("appmanifest_4000.acf"),
+            lib2_apps.join("appmanifest_4000.acf"),
             "\"AppState\"\n{\n\t\"appid\"\t\"4000\"\n\t\"name\"\t\"Portal 2\"\n\t\"installdir\"\t\"Portal 2\"\n}",
         )
         .unwrap();
@@ -444,7 +447,7 @@ mod tests {
         assert!(lol.exe.as_deref().unwrap().ends_with("LeagueClient.exe"));
 
         // The Microsoft Store layout, with no desktop install present.
-        let store = root.join("store/ROBLOXROBLOX_test/LocalCache/Versions/version-2");
+        let store = root.join("store/Packages/ROBLOXROBLOX_test/LocalCache/Versions/version-2");
         std::fs::create_dir_all(&store).unwrap();
         std::fs::write(store.join("RobloxPlayerBeta.exe"), b"MZ").unwrap();
         let games = discover(&make(root.join("store")), 16.0, &[]);
