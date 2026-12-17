@@ -70,19 +70,22 @@ pub fn from_hex(s: &str) -> Result<Vec<u8>> {
 /// C# shim for DPAPI, added to PowerShell on demand. The journal's HMAC key
 /// is sealed with the user scope: other local users cannot unprotect it, and
 /// it never travels as plaintext.
-const DPAPI: &str = r#"Add-Type -Namespace Kone -Name Dpapi -MemberDefinition @'
-// Add-Type wraps this snippet inside a class: no `using` directives are
-// allowed, so every framework type is spelled in full and the members are
-// public where PowerShell calls them ([Kone.Dpapi]::Seal / ::Unseal).
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-public struct BLOB { public int cbData; public System.IntPtr pbData; }
-[System.Runtime.InteropServices.DllImport("crypt32.dll", SetLastError=true)] private static extern bool CryptProtectData(ref BLOB i, string d, System.IntPtr e, System.IntPtr r, System.IntPtr p, int f, ref BLOB o);
-[System.Runtime.InteropServices.DllImport("crypt32.dll", SetLastError=true)] private static extern bool CryptUnprotectData(ref BLOB i, System.IntPtr d, System.IntPtr e, System.IntPtr r, System.IntPtr p, int f, ref BLOB o);
-[System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern System.IntPtr LocalFree(System.IntPtr h);
-private static BLOB Wrap(byte[] b) { var x = new BLOB { cbData = b.Length, pbData = System.Runtime.InteropServices.Marshal.AllocHGlobal(b.Length); System.Runtime.InteropServices.Marshal.Copy(b, 0, x.pbData, b.Length); return x; }
-private static byte[] Take(ref BLOB b) { var r = new byte[b.cbData]; System.Runtime.InteropServices.Marshal.Copy(b.pbData, r, 0, b.cbData); LocalFree(b.pbData); return r; }
-public static byte[] Seal(byte[] data) { var i = Wrap(data); var o = new BLOB(); if (!CryptProtectData(ref i, "kone-journal", System.IntPtr.Zero, System.IntPtr.Zero, System.IntPtr.Zero, 1, ref o)) { System.Runtime.InteropServices.Marshal.FreeHGlobal(i.pbData); throw new System.Exception("protect " + System.Runtime.InteropServices.Marshal.GetLastWin32Error()); } System.Runtime.InteropServices.Marshal.FreeHGlobal(i.pbData); return Take(ref o); }
-public static byte[] Unseal(byte[] data) { var i = Wrap(data); var o = new BLOB(); if (!CryptUnprotectData(ref i, System.IntPtr.Zero, System.IntPtr.Zero, System.IntPtr.Zero, System.IntPtr.Zero, 1, ref o)) { System.Runtime.InteropServices.Marshal.FreeHGlobal(i.pbData); throw new System.Exception("unprotect " + System.Runtime.InteropServices.Marshal.GetLastWin32Error()); } System.Runtime.InteropServices.Marshal.FreeHGlobal(i.pbData); return Take(ref o); }
+const DPAPI: &str = r#"Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace Kone {
+    public static class Dpapi {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BLOB { public int cbData; public IntPtr pbData; }
+        [DllImport("crypt32.dll", SetLastError = true)] private static extern bool CryptProtectData(ref BLOB i, string d, IntPtr e, IntPtr r, IntPtr p, int f, ref BLOB o);
+        [DllImport("crypt32.dll", SetLastError = true)] private static extern bool CryptUnprotectData(ref BLOB i, IntPtr d, IntPtr e, IntPtr r, IntPtr p, int f, ref BLOB o);
+        [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr h);
+        private static BLOB Wrap(byte[] b) { var x = new BLOB { cbData = b.Length, pbData = Marshal.AllocHGlobal(b.Length); Marshal.Copy(b, 0, x.pbData, b.Length); return x; }
+        private static byte[] Take(ref BLOB b) { var r = new byte[b.cbData]; Marshal.Copy(b.pbData, r, 0, b.cbData); LocalFree(b.pbData); return r; }
+        public static byte[] Seal(byte[] data) { var i = Wrap(data); var o = new BLOB(); if (!CryptProtectData(ref i, "kone-journal", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, ref o)) { Marshal.FreeHGlobal(i.pbData); throw new Exception("protect " + Marshal.GetLastWin32Error()); } Marshal.FreeHGlobal(i.pbData); return Take(ref o); }
+        public static byte[] Unseal(byte[] data) { var i = Wrap(data); var o = new BLOB(); if (!CryptUnprotectData(ref i, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, ref o)) { Marshal.FreeHGlobal(i.pbData); throw new Exception("unprotect " + Marshal.GetLastWin32Error()); } Marshal.FreeHGlobal(i.pbData); return Take(ref o); }
+    }
+}
 '@"#;
 
 /// A fresh random journal key as hex.
