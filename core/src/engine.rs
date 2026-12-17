@@ -126,13 +126,7 @@ impl Journal {
                 label TEXT NOT NULL, data TEXT NOT NULL);",
         )?;
         // Databases created before the mac column.
-        let has_mac = {
-            let mut q = c.prepare("PRAGMA table_info(ops)")?;
-            let cols = q.query_map([], |r| r.get::<_, String>(1))?;
-            let found = cols.filter_map(|r| r.ok()).any(|name| name == "mac");
-            found
-        };
-        if !has_mac {
+        if !has_mac_column(c)? {
             c.execute("ALTER TABLE ops ADD COLUMN mac TEXT", [])?;
         }
         Ok(())
@@ -357,6 +351,16 @@ fn mac_of(key: &[u8], id: i64, k: &str, title: &str, status: &str, changes: &str
 /// Returns whether existing rows still need signing (first adoption only —
 /// if signing was already active and the key vanished, that is tampering
 /// or corruption, and the journal fails closed).
+/// Whether `ops` has the `mac` column. Own scope: the PRAGMA statement must
+/// be dropped before the ALTER that follows, and the iterator must be bound
+/// before the return so no borrow outlives it.
+fn has_mac_column(c: &Connection) -> Result<bool> {
+    let mut q = c.prepare("PRAGMA table_info(ops)")?;
+    let cols = q.query_map([], |r| r.get::<_, String>(1))?;
+    let found = cols.filter_map(|r| r.ok()).any(|name| name == "mac");
+    Ok(found)
+}
+
 #[cfg(windows)]
 fn load_key(c: &Connection) -> Result<(MacKey, bool)> {
     let stored: Option<String> = c
