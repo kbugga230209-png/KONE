@@ -132,7 +132,7 @@ fn journal_integrity_and_permissions() {
 #[test]
 #[ignore = "modifies the machine; run with --ignored on a test PC"]
 fn profiles_switch_between_games_and_restore_the_previous_preference() {
-    let journal = Journal::memory();
+    let journal = Journal::memory().unwrap();
     let prefs = r"Software\Microsoft\DirectX\UserGpuPreferences";
     let a = reg(Hive::Hkcu, prefs, r"C:\kone-profile-test\a.exe");
     let b = reg(Hive::Hkcu, prefs, r"C:\kone-profile-test\b.exe");

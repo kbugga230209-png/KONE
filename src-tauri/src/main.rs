@@ -723,8 +723,8 @@ fn main() {
                 (Ok(()), Ok(())) => "restricted to this user, Administrators and SYSTEM".to_string(),
                 (a, b) => format!(
                     "could not be fully applied (folder: {}; file: {})",
-                    a.as_ref().err().map_or_else(|_| "ok".into(), ToString::to_string),
-                    b.as_ref().err().map_or_else(|_| "ok".into(), ToString::to_string),
+                    a.as_ref().err().map_or_else(|| "ok".into(), ToString::to_string),
+                    b.as_ref().err().map_or_else(|| "ok".into(), ToString::to_string),
                 ),
             };
             journal.log(&format!("Journal permissions: {perms}"))?;
