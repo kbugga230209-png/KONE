@@ -80,7 +80,7 @@ namespace Kone {
         [DllImport("crypt32.dll", SetLastError = true)] private static extern bool CryptProtectData(ref BLOB i, string d, IntPtr e, IntPtr r, IntPtr p, int f, ref BLOB o);
         [DllImport("crypt32.dll", SetLastError = true)] private static extern bool CryptUnprotectData(ref BLOB i, IntPtr d, IntPtr e, IntPtr r, IntPtr p, int f, ref BLOB o);
         [DllImport("kernel32.dll")] private static extern IntPtr LocalFree(IntPtr h);
-        private static BLOB Wrap(byte[] b) { var x = new BLOB { cbData = b.Length, pbData = Marshal.AllocHGlobal(b.Length) }; Marshal.Copy(b, 0, x.pbData, b.Length); return x; } }
+        private static BLOB Wrap(byte[] b) { var x = new BLOB { cbData = b.Length, pbData = Marshal.AllocHGlobal(b.Length) }; Marshal.Copy(b, 0, x.pbData, b.Length); return x; }
         private static byte[] Take(ref BLOB b) { var r = new byte[b.cbData]; Marshal.Copy(b.pbData, r, 0, b.cbData); LocalFree(b.pbData); return r; }
         public static byte[] Seal(byte[] data) { var i = Wrap(data); var o = new BLOB(); if (!CryptProtectData(ref i, "kone-journal", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, ref o)) { Marshal.FreeHGlobal(i.pbData); throw new Exception("protect " + Marshal.GetLastWin32Error()); } Marshal.FreeHGlobal(i.pbData); return Take(ref o); }
         public static byte[] Unseal(byte[] data) { var i = Wrap(data); var o = new BLOB(); if (!CryptUnprotectData(ref i, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, ref o)) { Marshal.FreeHGlobal(i.pbData); throw new Exception("unprotect " + Marshal.GetLastWin32Error()); } Marshal.FreeHGlobal(i.pbData); return Take(ref o); }
