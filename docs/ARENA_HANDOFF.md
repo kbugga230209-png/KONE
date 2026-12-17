@@ -225,11 +225,13 @@ Completed on this branch (each with CI verification):
    (fmt, clippy, all tests, round-trip, Tauri build + smoke, audit, frontend). Details in
    DEVELOPMENT_STATUS.md milestones.
 
-9. ✅ **Journal integrity** (2026-12-13): folder + file ACLs via icacls (user,
-   Administrators, SYSTEM — logged, never fatal), every row HMAC-SHA256 signed with a
-   DPAPI-sealed key in `kv`; edited/forged rows vanish from `operations()`, apply fails
-   closed if the key cannot be unsealed. Target validation stays in force as the boundary.
-   Deps hmac/sha2; the audit job refreshes Cargo.lock first.
+9. ✅ **Journal integrity** (2026-12-13, verified run `50078870422`): folder + file ACLs via
+   icacls (user, Administrators, SYSTEM — logged, never fatal), every row HMAC-SHA256 signed
+   with a DPAPI-sealed key in `kv`; edited/forged rows vanish from `operations()`, apply
+   fails closed if the key cannot be unsealed. Target validation stays in force as the
+   boundary. The ignored `journal_integrity_and_permissions` test ran green on the CI
+   Windows runner (real DPAPI + icacls + tamper detection). Deps hmac/sha2; the audit job
+   refreshes Cargo.lock first.
 
 Next tasks, in order:
 
@@ -238,9 +240,11 @@ Next tasks, in order:
 11. **Per-game recommended settings** (ROADMAP) for the detected titles, then
     **scheduled-task startup entries**, then **IPv6 DNS**, then adapter settings — each
     with a Windows round-trip test.
-12. **Run the two ignored tests on a real PC** — `cargo test -- --ignored` covers journal
-    integrity (ACL + DPAPI + signing) and profile switch/remove/restore; they are
-    `#[ignore]` only because they modify the machine.
+12. ~~Run the two ignored tests on a real PC~~ — **done on CI Windows** (run `50078870422`):
+    `journal_integrity_and_permissions` and
+    `profiles_switch_between_games_and_restore_the_previous_preference` both passed on the
+    runner's real registry/DPAPI/icacls. Re-running them on a consumer Windows PC is
+    optional belt-and-braces.
 13. **Physical performance verification** by a human (ROADMAP first bullet): follow
     `docs/PHYSICAL_TESTING.md` across low-end Intel iGPU, AMD iGPU and a dedicated GPU,
     measuring FPS/frame-time consistency, input latency and network latency separately —

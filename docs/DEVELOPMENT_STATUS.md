@@ -123,14 +123,17 @@ as check-run annotations via `.github/report.sh` because direct log downloads ar
   Startup-folder `Target::File` fixture, DNS), Tauri release build + smoke + artifact,
   `cargo audit`, full frontend suite (format, lint, tests, build, npm audit). This is the
   checklist the audit asked for; physical-PC verification by a human is still outstanding.
-- **2026-12-13 — Arena: journal integrity + PC test hooks**: journal folder/file narrowed
-  to the user + Administrators + SYSTEM (icacls, logged never fatal); every operation row is
-  HMAC-SHA256 signed with a DPAPI-sealed key (trust-on-first-use only when no signed rows
-  exist, otherwise fail closed); edited rows drop out of `operations()`; target validation
-  unchanged. New deps hmac/sha2; audit job refreshes Cargo.lock first. Ignored tests
-  `journal_integrity_and_permissions` and
-  `profiles_switch_between_games_and_restore_the_previous_preference` await a real PC;
-  physical-performance run-book added as `docs/PHYSICAL_TESTING.md`.
+- **2026-12-13 — Arena: journal integrity + PC test hooks — VERIFIED** run `50078870422`
+  (all jobs green): journal folder/file narrowed to user + Administrators + SYSTEM (icacls),
+  every operation row HMAC-SHA256 signed with a DPAPI-sealed key (trust-on-first-use only
+  when no signed rows exist, otherwise fail closed); edited rows drop out of
+  `operations()`; target validation unchanged. The ignored tests **executed on the CI
+  Windows runner**: `journal_integrity_and_permissions` (real DPAPI seal/unseal, real
+  icacls, tamper detection) and
+  `profiles_switch_between_games_and_restore_the_previous_preference` (registry switch,
+  remove, restore) both passed, alongside the full unit suite, round-trip, Tauri build and
+  smoke. New deps hmac/sha2 (audit green). Physical-performance run-book:
+  `docs/PHYSICAL_TESTING.md` — still a human task.
 - Next: per-game recommended settings (ROADMAP), then IPv6/adapter settings.
 
 ## Known gaps and blockers
@@ -139,9 +142,10 @@ as check-run annotations via `.github/report.sh` because direct log downloads ar
    PC. Until then, no module may be marked "PC-verified". The run-book for the required
    matrix (low-end Intel iGPU, AMD iGPU, dedicated GPU; FPS/frame-time, input latency and
    network latency each measured separately) is `docs/PHYSICAL_TESTING.md` — **not
-   executed**. Two ignored tests must also be run on that PC:
-   `cargo test -- --ignored` covers journal integrity (ACLs + DPAPI + row signing) and
-   profile switch/remove/restore; CI's Windows VM runs everything else.
+   executed**. The journal-integrity and profile switch/remove/restore tests have run green
+   on the CI Windows runner (run `50078870422` — real DPAPI, icacls and registry); running
+   `cargo test -- --ignored` again on a consumer Windows PC is recommended but the CI run
+   is the recorded evidence for those two.
 2. **No local Rust toolchain in the dev sandbox** — iterate via pushed CI runs; keep changes
    small so each run is attributable.
 3. **SmartScreen warning** — installer is unsigned (code signing is a later roadmap item).
