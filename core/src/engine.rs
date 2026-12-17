@@ -129,7 +129,8 @@ impl Journal {
         let has_mac = {
             let mut q = c.prepare("PRAGMA table_info(ops)")?;
             let cols = q.query_map([], |r| r.get::<_, String>(1))?;
-            cols.filter_map(|r| r.ok()).any(|name| name == "mac")
+            let found = cols.filter_map(|r| r.ok()).any(|name| name == "mac");
+            found
         };
         if !has_mac {
             c.execute("ALTER TABLE ops ADD COLUMN mac TEXT", [])?;
