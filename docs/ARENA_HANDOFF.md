@@ -225,12 +225,23 @@ Completed on this branch (each with CI verification):
    (fmt, clippy, all tests, round-trip, Tauri build + smoke, audit, frontend). Details in
    DEVELOPMENT_STATUS.md milestones.
 
+9. ✅ **Journal integrity** (2026-12-13): folder + file ACLs via icacls (user,
+   Administrators, SYSTEM — logged, never fatal), every row HMAC-SHA256 signed with a
+   DPAPI-sealed key in `kv`; edited/forged rows vanish from `operations()`, apply fails
+   closed if the key cannot be unsealed. Target validation stays in force as the boundary.
+   Deps hmac/sha2; the audit job refreshes Cargo.lock first.
+
 Next tasks, in order:
 
-9. **Merge this PR to main** so `main` carries the green CI, then evaluate the open Dependabot
-   majors one at a time.
-10. **Per-game recommended settings** (ROADMAP) for the detected titles, then **scheduled-task
-    startup entries**, then **IPv6 DNS**, then adapter settings — each with a Windows
-    round-trip test.
-11. **Physical Windows verification** by a human (ROADMAP first bullet) — nothing in CI replaces
-    this; record results in DEVELOPMENT_STATUS.md.
+10. **Merge this PR to main** so `main` carries the green CI, then evaluate the open
+    Dependabot majors one at a time.
+11. **Per-game recommended settings** (ROADMAP) for the detected titles, then
+    **scheduled-task startup entries**, then **IPv6 DNS**, then adapter settings — each
+    with a Windows round-trip test.
+12. **Run the two ignored tests on a real PC** — `cargo test -- --ignored` covers journal
+    integrity (ACL + DPAPI + signing) and profile switch/remove/restore; they are
+    `#[ignore]` only because they modify the machine.
+13. **Physical performance verification** by a human (ROADMAP first bullet): follow
+    `docs/PHYSICAL_TESTING.md` across low-end Intel iGPU, AMD iGPU and a dedicated GPU,
+    measuring FPS/frame-time consistency, input latency and network latency separately —
+    nothing in CI replaces this; record results in DEVELOPMENT_STATUS.md.

@@ -711,8 +711,27 @@ fn main() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
+            // Narrow the journal's folder to this user, Administrators and
+            // SYSTEM before the database exists; the file inherits that and
+            // is then restricted explicitly as well. Failures are logged,
+            // never fatal — row signing and target validation hold either way.
+            let dir_acl = system::restrict_to_admins(&dir);
+            let db = dir.join("kone.db");
+            let journal = Journal::open(&db)?;
+            let file_acl = system::restrict_to_admins(&db);
+            let perms = match (&dir_acl, &file_acl) {
+                (Ok(()), Ok(())) => {
+                    "restricted to this user, Administrators and SYSTEM".to_string()
+                }
+                (a, b) => format!(
+                    "could not be fully applied (folder: {}; file: {})",
+                    a.as_ref().err().map_or_else(|_| "ok".into(), ToString::to_string),
+                    b.as_ref().err().map_or_else(|_| "ok".into(), ToString::to_string),
+                ),
+            };
+            journal.log(&format!("Journal permissions: {perms}"))?;
             app.manage(App {
-                journal: Mutex::new(Journal::open(&dir.join("kone.db"))?),
+                journal: Mutex::new(journal),
                 sys: Mutex::new(sysinfo::System::new()),
             });
             Ok(())

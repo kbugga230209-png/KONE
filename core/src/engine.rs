@@ -1,8 +1,10 @@
 //! Every change KONE makes goes through here: read, back up, write, verify, undo.
 use crate::system::{startup_folder_dirs, STARTUP_MAX_BYTES};
 use anyhow::{anyhow, bail, Result};
+use hmac::{Hmac, Mac};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,27 +80,100 @@ pub struct Operation {
     pub changes: Vec<Change>,
 }
 
-pub struct Journal(pub Connection);
+/// Integrity state of the journal. The file is user-writable, so each ops
+/// row is HMAC-signed with a DPAPI-sealed key: an edited row stops matching
+/// and disappears from every listing. Target validation stays the security
+/// boundary regardless — a valid signature only proves the row is the one
+/// KONE wrote.
+pub enum MacKey {
+    /// Verification off (in-memory journals used by tests).
+    Off,
+    Live(Vec<u8>),
+    /// A key is stored but cannot be unprotected: fail closed and trust
+    /// nothing, rather than silently accepting possibly edited rows.
+    Broken,
+}
+
+pub struct Journal(pub Connection, pub MacKey);
 
 impl Journal {
     pub fn open(path: &std::path::Path) -> Result<Self> {
-        Self::init(Connection::open(path)?)
+        let c = Connection::open(path)?;
+        Self::init(&c)?;
+        let (key, fresh) = load_key(&c)?;
+        let j = Self(c, key);
+        if fresh {
+            // Trust on first use: this machine has just adopted signing, so
+            // rows written before it are signed once, now.
+            j.backfill()?;
+        }
+        Ok(j)
     }
 
     pub fn memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        let c = Connection::open_in_memory()?;
+        Self::init(&c)?;
+        Ok(Self(c, MacKey::Off))
     }
 
-    fn init(c: Connection) -> Result<Self> {
+    fn init(c: &Connection) -> Result<()> {
         c.execute_batch(
             "CREATE TABLE IF NOT EXISTS ops(id INTEGER PRIMARY KEY, at INTEGER NOT NULL DEFAULT (unixepoch()),
-                key TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, changes TEXT NOT NULL);
+                key TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, changes TEXT NOT NULL, mac TEXT);
              CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, at INTEGER NOT NULL DEFAULT (unixepoch()), message TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS bench(id INTEGER PRIMARY KEY, at INTEGER NOT NULL DEFAULT (unixepoch()),
                 label TEXT NOT NULL, data TEXT NOT NULL);",
         )?;
-        Ok(Self(c))
+        // Databases created before the mac column.
+        let has_mac = {
+            let mut q = c.prepare("PRAGMA table_info(ops)")?;
+            let cols = q.query_map([], |r| r.get::<_, String>(1))?;
+            cols.filter_map(|r| r.ok()).any(|name| name == "mac")
+        };
+        if !has_mac {
+            c.execute("ALTER TABLE ops ADD COLUMN mac TEXT", [])?;
+        }
+        Ok(())
+    }
+
+    /// Signs a row's current fields. Any change to key, title, status or
+    /// changes invalidates the signature.
+    fn refresh_mac(&self, id: i64) -> Result<()> {
+        let MacKey::Live(key) = &self.1 else {
+            return Ok(());
+        };
+        let row: (String, String, String, String) = self.0.query_row(
+            "SELECT key, title, status, changes FROM ops WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        let mac = mac_of(key, id, &row.0, &row.1, &row.2, &row.3);
+        self.0
+            .execute("UPDATE ops SET mac=?1 WHERE id=?2", params![mac, id])?;
+        Ok(())
+    }
+
+    /// Signs rows written before this journal adopted integrity.
+    fn backfill(&self) -> Result<()> {
+        let MacKey::Live(key) = &self.1 else {
+            return Ok(());
+        };
+        let rows: Vec<(i64, String, String, String, String)> = {
+            let mut q = self
+                .0
+                .prepare("SELECT id, key, title, status, changes FROM ops")?;
+            let mapped = q.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            mapped.collect::<rusqlite::Result<_>>()?
+        };
+        for (id, k, title, status, changes) in rows {
+            let mac = mac_of(key, id, &k, &title, &status, &changes);
+            self.0
+                .execute("UPDATE ops SET mac=?1 WHERE id=?2", params![mac, id])?;
+        }
+        Ok(())
     }
 
     pub fn log(&self, message: &str) -> Result<()> {
@@ -127,25 +202,50 @@ impl Journal {
         Ok(())
     }
 
-    /// Newest first.
+    /// Newest first. Rows whose signature or targets do not check out are
+    /// dropped: a forged or edited row must never be listed or undone.
     pub fn operations(&self) -> Result<Vec<Operation>> {
+        if matches!(self.1, MacKey::Broken) {
+            bail!("Journal integrity key is unavailable; history cannot be trusted");
+        }
         let mut q = self
             .0
-            .prepare("SELECT id, at, key, title, status, changes FROM ops ORDER BY id DESC")?;
+            .prepare("SELECT id, at, key, title, status, changes, mac FROM ops ORDER BY id DESC")?;
         let rows = q.query_map([], |r| {
+            let id: i64 = r.get(0)?;
+            let at: i64 = r.get(1)?;
+            let key: String = r.get(2)?;
+            let title: String = r.get(3)?;
+            let status: String = r.get(4)?;
             let json: String = r.get(5)?;
+            let row_mac: Option<String> = r.get(6)?;
+            let signed = match &self.1 {
+                MacKey::Live(k) => {
+                    row_mac.as_deref() == Some(&mac_of(k, id, &key, &title, &status, &json))
+                }
+                _ => true,
+            };
             let changes = serde_json::from_str(&json)
                 .map_err(|e| rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e)))?;
-            Ok(Operation {
-                id: r.get(0)?,
-                at: r.get(1)?,
-                key: r.get(2)?,
-                title: r.get(3)?,
-                status: r.get(4)?,
-                changes,
-            })
+            Ok((
+                Operation {
+                    id,
+                    at,
+                    key,
+                    title,
+                    status,
+                    changes,
+                },
+                signed,
+            ))
         })?;
-        let mut ops: Vec<Operation> = rows.collect::<rusqlite::Result<_>>()?;
+        let mut ops: Vec<Operation> = Vec::new();
+        for row in rows {
+            let (op, signed) = row?;
+            if signed {
+                ops.push(op);
+            }
+        }
         // A row whose targets are not on the allowlist was forged: leave it
         // out entirely, so it is never listed, never shown and never undone.
         // write_verified would refuse it anyway; this keeps the UI honest too.
@@ -160,11 +260,15 @@ impl Journal {
     fn status(&self, id: i64, status: &str) -> Result<()> {
         self.0
             .execute("UPDATE ops SET status=?1 WHERE id=?2", params![status, id])?;
-        Ok(())
+        // The status is covered by the signature too.
+        self.refresh_mac(id)
     }
 
     /// Returns None when everything was already in the wanted state.
     pub fn apply(&self, sys: &dyn System, key: &str, title: &str, wanted: Vec<(Target, Value)>) -> Result<Option<i64>> {
+        if matches!(self.1, MacKey::Broken) {
+            bail!("Journal integrity key is unavailable; new changes are refused until it is recovered (delete kone.db to reset the history)");
+        }
         let mut changes = Vec::new();
         // Read everything before writing anything: an unreadable setting cannot be backed up.
         for (target, after) in wanted {
@@ -177,11 +281,13 @@ impl Journal {
             return Ok(None);
         }
         // The backup is committed before the first write, so a crash stays recoverable.
+        let json = serde_json::to_string(&changes)?;
         self.0.execute(
             "INSERT INTO ops(key, title, status, changes) VALUES(?1, ?2, 'pending', ?3)",
-            params![key, title, serde_json::to_string(&changes)?],
+            params![key, title, &json],
         )?;
         let id = self.0.last_insert_rowid();
+        self.refresh_mac(id)?;
         for c in &changes {
             if let Err(e) = write_verified(sys, &c.target, &c.after) {
                 match restore(sys, &changes) {
@@ -239,6 +345,62 @@ impl Journal {
 /// Operations that may still have changes on the system.
 pub fn active(status: &str) -> bool {
     matches!(status, "applied" | "pending" | "restore_failed")
+}
+
+/// HMAC-SHA256 over the row's identity and content. Newlines separate the
+/// fields, so no combination of values can be rearranged into another row.
+fn mac_of(key: &[u8], id: i64, k: &str, title: &str, status: &str, changes: &str) -> String {
+    let mut m = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    m.update(id.to_string().as_bytes());
+    for part in [k, title, status, changes] {
+        m.update(b"\n");
+        m.update(part.as_bytes());
+    }
+    m.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Loads (or on first run creates) the journal's signing key. The key is
+/// sealed with DPAPI in the user scope, so other local users cannot read it.
+/// Returns whether existing rows still need signing (first adoption only —
+/// if signing was already active and the key vanished, that is tampering
+/// or corruption, and the journal fails closed).
+#[cfg(windows)]
+fn load_key(c: &Connection) -> Result<(MacKey, bool)> {
+    let stored: Option<String> = c
+        .query_row(
+            "SELECT value FROM kv WHERE key='journal_mac_key'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match stored {
+        Some(sealed) => match crate::system::unseal_journal_key(&sealed) {
+            Ok(hex) => Ok((MacKey::Live(crate::system::from_hex(&hex)?), false)),
+            Err(_) => Ok((MacKey::Broken, false)),
+        },
+        None => {
+            let signed: i64 = c.query_row("SELECT COUNT(*) FROM ops WHERE mac IS NOT NULL", [], |r| r.get(0))?;
+            if signed > 0 {
+                return Ok((MacKey::Broken, false));
+            }
+            let hex = crate::system::random_journal_key()?;
+            let sealed = crate::system::seal_journal_key(&hex)?;
+            c.execute(
+                "INSERT OR REPLACE INTO kv VALUES('journal_mac_key', ?1)",
+                [sealed],
+            )?;
+            Ok((MacKey::Live(crate::system::from_hex(&hex)?), true))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn load_key(_: &Connection) -> Result<(MacKey, bool)> {
+    Ok((MacKey::Off, false))
 }
 
 /// The journal is a plain file in the user's AppData, so every row is
@@ -550,6 +712,60 @@ pub mod tests {
             .unwrap()
             .is_none());
         assert!(j.operations().unwrap().is_empty());
+    }
+
+    /// An in-memory journal with integrity switched on.
+    fn keyed() -> Journal {
+        let c = Connection::open_in_memory().unwrap();
+        Journal::init(&c).unwrap();
+        Journal(c, MacKey::Live(vec![7u8; 32]))
+    }
+
+    #[test]
+    fn hmac_detects_edited_rows_even_when_the_target_is_allowed() {
+        let sys = Fake::default();
+        let j = keyed();
+        let id = j
+            .apply(&sys, "x", "X", vec![(t("a"), Value::Dword(1))])
+            .unwrap()
+            .unwrap();
+        assert_eq!(j.operations().unwrap().len(), 1, "signed row is listed");
+        // Edit the row the way sqlite3 would; the target itself is allowed,
+        // so only the signature can catch this.
+        let edited = serde_json::to_string(&vec![Change {
+            target: t("a"),
+            before: Value::Absent,
+            after: Value::Dword(9),
+        }])
+        .unwrap();
+        j.0.execute("UPDATE ops SET changes=?1 WHERE id=?2", params![edited, id])
+            .unwrap();
+        assert!(j.operations().unwrap().is_empty(), "edited row must vanish");
+        // Status-only tampering is covered as well.
+        let id2 = j
+            .apply(&sys, "y", "Y", vec![(t("b"), Value::Dword(2))])
+            .unwrap()
+            .unwrap();
+        j.0.execute("UPDATE ops SET status='reverted' WHERE id=?1", [id2])
+            .unwrap();
+        assert!(j.operations().unwrap().is_empty(), "status edit must vanish");
+        // The untouched twin of the tampered rows still lists fine.
+        j.apply(&sys, "z", "Z", vec![(t("v"), Value::Dword(3))])
+            .unwrap()
+            .unwrap();
+        assert_eq!(j.operations().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn broken_key_fails_closed() {
+        let sys = Fake::default();
+        let c = Connection::open_in_memory().unwrap();
+        Journal::init(&c).unwrap();
+        let j = Journal(c, MacKey::Broken);
+        assert!(j
+            .apply(&sys, "x", "X", vec![(t("a"), Value::Dword(1))])
+            .is_err());
+        assert!(j.operations().is_err());
     }
 
     #[test]

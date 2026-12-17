@@ -88,6 +88,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Audit the same dependency set the Windows job builds: refresh the
+      # lockfile from the manifest first, so new crates are covered too.
+      - name: Refresh Cargo.lock after manifest changes
+        shell: bash
+        run: |
+          if ! cargo metadata --format-version 1 > /dev/null 2> meta.log; then
+            bash .github/report.sh meta.log "cargo metadata (lockfile resolution)"
+            exit 1
+          fi
       - run: cargo install cargo-audit --locked
       - name: cargo audit
         shell: bash

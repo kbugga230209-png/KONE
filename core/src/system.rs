@@ -52,6 +52,87 @@ pub fn powershell_json(expr: &str) -> Result<serde_json::Value> {
     Ok(serde_json::from_str(out.trim()).unwrap_or(serde_json::Value::Null))
 }
 
+pub fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn from_hex(s: &str) -> Result<Vec<u8>> {
+    let s = s.trim();
+    if s.len() % 2 != 0 {
+        bail!("odd-length hex string");
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(Into::into))
+        .collect()
+}
+
+/// C# shim for DPAPI, added to PowerShell on demand. The journal's HMAC key
+/// is sealed with the user scope: other local users cannot unprotect it, and
+/// it never travels as plaintext.
+const DPAPI: &str = r#"Add-Type -Namespace Kone -Name Dpapi -MemberDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential)]
+public struct BLOB { public int cbData; public IntPtr pbData; }
+public static class Crypto {
+    [DllImport("crypt32.dll", SetLastError=true)] static extern bool CryptProtectData(ref BLOB i, string d, IntPtr e, IntPtr r, IntPtr p, int f, ref BLOB o);
+    [DllImport("crypt32.dll", SetLastError=true)] static extern bool CryptUnprotectData(ref BLOB i, IntPtr d, IntPtr e, IntPtr r, IntPtr p, int f, ref BLOB o);
+    [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr h);
+    static BLOB Wrap(byte[] b) { var x = new BLOB { cbData = b.Length, pbData = Marshal.AllocHGlobal(b.Length); Marshal.Copy(b, 0, x.pbData, b.Length); return x; }
+    static byte[] Take(ref BLOB b) { var r = new byte[b.cbData]; Marshal.Copy(b.pbData, r, 0, b.cbData); LocalFree(b.pbData); return r; }
+    public static byte[] Seal(byte[] data) { var i = Wrap(data); var o = new BLOB(); if (!CryptProtectData(ref i, "kone-journal", IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, ref o)) { Marshal.FreeHGlobal(i.pbData); throw new Exception("protect " + Marshal.GetLastWin32Error()); } Marshal.FreeHGlobal(i.pbData); return Take(ref o); }
+    public static byte[] Unseal(byte[] data) { var i = Wrap(data); var o = new BLOB(); if (!CryptUnprotectData(ref i, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, ref o)) { Marshal.FreeHGlobal(i.pbData); throw new Exception("unprotect " + Marshal.GetLastWin32Error()); } Marshal.FreeHGlobal(i.pbData); return Take(ref o); }
+}
+'@"#;
+
+/// A fresh random journal key as hex.
+pub fn random_journal_key() -> Result<String> {
+    let out = powershell(
+        "$r=[Security.Cryptography.RandomNumberGenerator]::Create(); \
+         $b=New-Object byte[] 32; $r.GetBytes($b); \
+         ([BitConverter]::ToString($b)).Replace('-','')",
+    )?;
+    let hex = out.trim().to_string();
+    from_hex(&hex)?; // validate before anyone stores it
+    Ok(hex)
+}
+
+/// Seals a hex key with DPAPI (user scope); returns the sealed blob, base64.
+pub fn seal_journal_key(key_hex: &str) -> Result<String> {
+    from_hex(key_hex)?; // refuse anything that is not the key's own format
+    let out = powershell(&format!(
+        "{DPAPI}; $h='{key_hex}'; $b=New-Object byte[] ($h.Length/2); \
+         for($i=0;$i -lt $b.Length;$i++){{ $b[$i]=[Convert]::ToByte($h.Substring($i*2,2),16) }}; \
+         [Convert]::ToBase64String([Kone.Crypto]::Seal($b))"
+    ))?;
+    Ok(out.trim().to_string())
+}
+
+/// Reverses [`seal_journal_key`]; the hex key, or an error when the blob was
+/// sealed for another user or has been tampered with.
+pub fn unseal_journal_key(sealed: &str) -> Result<String> {
+    let out = powershell(&format!(
+        "{DPAPI}; $b=[Convert]::FromBase64String('{sealed}'); \
+         ([BitConverter]::ToString([Kone.Crypto]::Unseal($b))).Replace('-','')"
+    ))?;
+    let hex = out.trim().to_string();
+    from_hex(&hex)?;
+    Ok(hex.to_lowercase())
+}
+
+/// Narrows a file (or folder) to the current user, Administrators and
+/// SYSTEM, dropping every other ACE, inherited or not.
+pub fn restrict_to_admins(path: &Path) -> Result<()> {
+    let p = path.display().to_string().replace('\'', "''");
+    powershell(&format!(
+        "$u=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
+         icacls '{p}' /inheritance:r /grant:r \"*${{u}}:(F)\" '*S-1-5-32-544:(F)' '*S-1-5-18:(F)' | Out-Null; \
+         if ($LASTEXITCODE -ne 0) {{ throw \"icacls failed: $LASTEXITCODE\" }}"
+    ))?;
+    Ok(())
+}
+
 /// GPU names and dedicated memory. AdapterRAM caps at 4 GB, so prefer the driver's 64-bit value.
 pub fn gpus() -> Result<serde_json::Value> {
     powershell_json(
