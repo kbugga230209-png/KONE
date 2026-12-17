@@ -143,14 +143,13 @@ impl Journal {
         let MacKey::Live(key) = &self.1 else {
             return Ok(());
         };
-        let row: (String, String, String, String) = self.0.query_row(
-            "SELECT key, title, status, changes FROM ops WHERE id=?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+        let row: (String, String, String, String) =
+            self.0
+                .query_row("SELECT key, title, status, changes FROM ops WHERE id=?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?;
         let mac = mac_of(key, id, &row.0, &row.1, &row.2, &row.3);
-        self.0
-            .execute("UPDATE ops SET mac=?1 WHERE id=?2", params![mac, id])?;
+        self.0.execute("UPDATE ops SET mac=?1 WHERE id=?2", params![mac, id])?;
         Ok(())
     }
 
@@ -160,18 +159,13 @@ impl Journal {
             return Ok(());
         };
         let rows: Vec<(i64, String, String, String, String)> = {
-            let mut q = self
-                .0
-                .prepare("SELECT id, key, title, status, changes FROM ops")?;
-            let mapped = q.query_map([], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })?;
+            let mut q = self.0.prepare("SELECT id, key, title, status, changes FROM ops")?;
+            let mapped = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
             mapped.collect::<rusqlite::Result<_>>()?
         };
         for (id, k, title, status, changes) in rows {
             let mac = mac_of(key, id, &k, &title, &status, &changes);
-            self.0
-                .execute("UPDATE ops SET mac=?1 WHERE id=?2", params![mac, id])?;
+            self.0.execute("UPDATE ops SET mac=?1 WHERE id=?2", params![mac, id])?;
         }
         Ok(())
     }
@@ -220,9 +214,7 @@ impl Journal {
             let json: String = r.get(5)?;
             let row_mac: Option<String> = r.get(6)?;
             let signed = match &self.1 {
-                MacKey::Live(k) => {
-                    row_mac.as_deref() == Some(&mac_of(k, id, &key, &title, &status, &json))
-                }
+                MacKey::Live(k) => row_mac.as_deref() == Some(&mac_of(k, id, &key, &title, &status, &json)),
                 _ => true,
             };
             let changes = serde_json::from_str(&json)
@@ -356,11 +348,7 @@ fn mac_of(key: &[u8], id: i64, k: &str, title: &str, status: &str, changes: &str
         m.update(b"\n");
         m.update(part.as_bytes());
     }
-    m.finalize()
-        .into_bytes()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    m.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Loads (or on first run creates) the journal's signing key. The key is
@@ -371,11 +359,7 @@ fn mac_of(key: &[u8], id: i64, k: &str, title: &str, status: &str, changes: &str
 #[cfg(windows)]
 fn load_key(c: &Connection) -> Result<(MacKey, bool)> {
     let stored: Option<String> = c
-        .query_row(
-            "SELECT value FROM kv WHERE key='journal_mac_key'",
-            [],
-            |r| r.get(0),
-        )
+        .query_row("SELECT value FROM kv WHERE key='journal_mac_key'", [], |r| r.get(0))
         .optional()?;
     match stored {
         Some(sealed) => match crate::system::unseal_journal_key(&sealed) {
@@ -389,10 +373,7 @@ fn load_key(c: &Connection) -> Result<(MacKey, bool)> {
             }
             let hex = crate::system::random_journal_key()?;
             let sealed = crate::system::seal_journal_key(&hex)?;
-            c.execute(
-                "INSERT OR REPLACE INTO kv VALUES('journal_mac_key', ?1)",
-                [sealed],
-            )?;
+            c.execute("INSERT OR REPLACE INTO kv VALUES('journal_mac_key', ?1)", [sealed])?;
             Ok((MacKey::Live(crate::system::from_hex(&hex)?), true))
         }
     }
@@ -762,9 +743,7 @@ pub mod tests {
         let c = Connection::open_in_memory().unwrap();
         Journal::init(&c).unwrap();
         let j = Journal(c, MacKey::Broken);
-        assert!(j
-            .apply(&sys, "x", "X", vec![(t("a"), Value::Dword(1))])
-            .is_err());
+        assert!(j.apply(&sys, "x", "X", vec![(t("a"), Value::Dword(1))]).is_err());
         assert!(j.operations().is_err());
     }
 

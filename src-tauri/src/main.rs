@@ -720,9 +720,7 @@ fn main() {
             let journal = Journal::open(&db)?;
             let file_acl = system::restrict_to_admins(&db);
             let perms = match (&dir_acl, &file_acl) {
-                (Ok(()), Ok(())) => {
-                    "restricted to this user, Administrators and SYSTEM".to_string()
-                }
+                (Ok(()), Ok(())) => "restricted to this user, Administrators and SYSTEM".to_string(),
                 (a, b) => format!(
                     "could not be fully applied (folder: {}; file: {})",
                     a.as_ref().err().map_or_else(|_| "ok".into(), ToString::to_string),

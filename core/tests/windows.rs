@@ -142,21 +142,11 @@ fn profiles_switch_between_games_and_restore_the_previous_preference() {
 
     // Apply profile A, then switch to B: both live at once (different keys).
     let ida = journal
-        .apply(
-            &Windows,
-            "gpu",
-            "High performance GPU for A",
-            vec![(a.clone(), set())],
-        )
+        .apply(&Windows, "gpu", "High performance GPU for A", vec![(a.clone(), set())])
         .unwrap()
         .unwrap();
     let idb = journal
-        .apply(
-            &Windows,
-            "gpu",
-            "High performance GPU for B",
-            vec![(b.clone(), set())],
-        )
+        .apply(&Windows, "gpu", "High performance GPU for B", vec![(b.clone(), set())])
         .unwrap()
         .unwrap();
     assert_eq!(Windows.read(&a).unwrap(), set());
@@ -173,12 +163,7 @@ fn profiles_switch_between_games_and_restore_the_previous_preference() {
 
     // Re-applying after removal works like a fresh profile, and undoes clean.
     let again = journal
-        .apply(
-            &Windows,
-            "gpu",
-            "High performance GPU for A",
-            vec![(a.clone(), set())],
-        )
+        .apply(&Windows, "gpu", "High performance GPU for A", vec![(a.clone(), set())])
         .unwrap()
         .expect("fresh apply after removal");
     journal.rollback(&Windows, again).unwrap();
