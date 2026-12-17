@@ -59,7 +59,7 @@ fn write_reg(hive: Hive, path: &str, name: &str, value: &Value) -> Result<()> {
         Value::Bytes(b) => key.set_raw_value(
             name,
             &RegValue {
-                bytes: b.clone().into(),
+                bytes: b.clone(),
                 vtype: REG_BINARY,
             },
         )?,
@@ -135,6 +135,11 @@ impl System for Windows {
                     _ => Value::Str(String::new()),
                 })
             }
+            Target::File { path } => match std::fs::read(path) {
+                Ok(bytes) => Ok(Value::Bytes(bytes)),
+                Err(e) if e.kind() == NotFound => Ok(Value::Absent),
+                Err(e) => Err(e.into()),
+            },
         }
     }
 
@@ -178,6 +183,14 @@ impl System for Windows {
                     guid(g)?.to_uppercase()
                 ))?;
             }
+            (Target::File { path }, value) => match value {
+                Value::Bytes(bytes) => std::fs::write(path, bytes)?,
+                Value::Absent => match std::fs::remove_file(path) {
+                    Err(e) if e.kind() != NotFound => return Err(e.into()),
+                    _ => {}
+                },
+                _ => bail!("Value does not fit this setting"),
+            },
             _ => bail!("Value does not fit this setting"),
         }
         Ok(())

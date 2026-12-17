@@ -279,8 +279,93 @@ fn restore_point(app: State<App>) -> Res<()> {
 }
 
 #[tauri::command(async)]
-fn startup_apps() -> Res<Vec<system::StartupApp>> {
-    system::startup_apps(&os()).map_err(err)
+fn startup_apps(app: State<App>) -> Res<Vec<Json>> {
+    let apps = system::startup_apps(&os()).map_err(err)?;
+    let ops = app.journal()?.operations().map_err(err)?;
+    Ok(apps
+        .into_iter()
+        .map(|a| {
+            // The journal entry that would undo this entry's last toggle.
+            let undo = ops
+                .iter()
+                .find(|o| active(&o.status) && o.changes.iter().any(|c| c.target == a.approval))
+                .map(|o| o.id);
+            json!({"name": a.name, "command": a.command, "enabled": a.enabled,
+                   "machine": a.machine, "approval": a.approval, "undo": undo})
+        })
+        .collect())
+}
+
+/// Both Startup folders, plus entries KONE disabled (their file lives in the
+/// journal until the change is undone).
+#[tauri::command(async)]
+fn startup_folder_apps(app: State<App>) -> Res<Vec<Json>> {
+    let (user, common) = system::startup_folder_dirs();
+    let listed = system::startup_folder_entries(&user, &common);
+    let ops = app.journal()?.operations().map_err(err)?;
+    let mut out: Vec<Json> = listed
+        .iter()
+        .map(|e| {
+            let undo = ops
+                .iter()
+                .find(|o| {
+                    active(&o.status)
+                        && o.key == "startup_folder"
+                        && o.changes.iter().any(|c| {
+                            matches!(&c.target, Target::File { path } if *path == e.path) && c.after == Value::Absent
+                        })
+                })
+                .map(|o| o.id);
+            json!({"name": e.name.clone(), "path": e.path.clone(), "size": e.size,
+                   "machine": e.machine, "toggleable": e.toggleable,
+                   "enabled": true, "undo": undo})
+        })
+        .collect();
+    let present: Vec<&str> = listed.iter().map(|e| e.path.as_str()).collect();
+    let mut gone: Vec<&str> = Vec::new();
+    for o in ops.iter().filter(|o| active(&o.status) && o.key == "startup_folder") {
+        for c in &o.changes {
+            let Target::File { path } = &c.target else { continue };
+            if c.after != Value::Absent || present.contains(&path.as_str()) || gone.contains(&path.as_str()) {
+                continue;
+            }
+            gone.push(path);
+            let name = std::path::Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone());
+            out.push(json!({"name": name, "path": path.clone(), "size": 0,
+                           "machine": std::path::Path::new(path).starts_with(&common),
+                           "toggleable": true, "enabled": false, "undo": o.id}));
+        }
+    }
+    Ok(out)
+}
+
+/// Removes a Startup-folder file after the journal has copied its bytes.
+/// Only paths from a fresh listing may be written, never arbitrary input.
+#[tauri::command(async)]
+fn disable_startup_folder(app: State<App>, path: String) -> Res<()> {
+    let (user, common) = system::startup_folder_dirs();
+    let item = system::startup_folder_entries(&user, &common)
+        .into_iter()
+        .find(|e| e.path == path)
+        .ok_or("Startup entry not found")?;
+    if !item.toggleable {
+        return Err("This file is too large to back up into the journal.".into());
+    }
+    if item.machine && !is_admin() {
+        return Err("This entry applies to all users and needs administrator.".into());
+    }
+    app.journal()?
+        .apply(
+            &os(),
+            "startup_folder",
+            &format!("Disable startup entry {}", item.name),
+            vec![(Target::File { path: item.path }, Value::Absent)],
+        )
+        .map(drop)
+        .map_err(err)
 }
 
 #[tauri::command(async)]
@@ -311,11 +396,13 @@ fn set_startup(app: State<App>, approval: Target, enabled: bool) -> Res<()> {
         .map_err(err)
 }
 
+/// A profile holds only what is specific to one game. System-wide
+/// optimizations belong to the Tweaks screen; older saved profiles may
+/// still carry a `tweaks` list, which serde ignores.
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct Profile {
     exe: String,
     high_gpu: bool,
-    tweaks: Vec<String>,
 }
 
 fn saved_games(journal: &Journal) -> Res<Vec<games::Game>> {
@@ -329,7 +416,7 @@ fn saved_games(journal: &Journal) -> Res<Vec<games::Game>> {
 #[tauri::command(async)]
 fn list_games(app: State<App>) -> Res<Vec<games::Game>> {
     let (_, _, total) = app.usage()?;
-    let mut found = games::discover(&games::Roots::from_env(), ram_gb(total));
+    let mut found = games::discover(&games::Roots::from_env(), ram_gb(total), &games::registry_pairs());
     found.extend(saved_games(&*app.journal()?)?);
     Ok(found)
 }
@@ -366,7 +453,9 @@ fn add_game(app: State<App>, name: String, exe: String) -> Res<()> {
         .map_err(err)
 }
 
-/// Applies a game profile: the Windows per-app GPU preference plus the chosen tweaks.
+/// Applies a game profile: the Windows per-app GPU preference. A profile
+/// only ever holds per-game settings, and everything it changes lands as
+/// one journal entry, so undoing that entry restores the whole profile.
 #[tauri::command(async)]
 fn apply_profile(app: State<App>, name: String, profile: Profile) -> Res<Vec<Outcome>> {
     let mut out = Vec::new();
@@ -397,7 +486,6 @@ fn apply_profile(app: State<App>, name: String, profile: Profile) -> Res<Vec<Out
             },
         });
     }
-    out.extend(apply_tweaks(app, profile.tweaks)?);
     Ok(out)
 }
 
@@ -419,6 +507,13 @@ fn launch_game(url: String) -> Res<()> {
 #[tauri::command(async)]
 fn ping(host: String, count: u32) -> Res<net::Stats> {
     net::ping(&host, count).map_err(err)
+}
+
+/// Times system name resolution — the DNS half of the diagnostics, kept
+/// separate from ICMP ping so a failure names the layer that failed.
+#[tauri::command(async)]
+fn lookup(domain: String) -> Res<net::Stats> {
+    net::lookup(&domain).map_err(err)
 }
 
 #[tauri::command(async)]
@@ -520,7 +615,8 @@ fn kill_process(app: State<App>, pid: u32, started: u64) -> Res<()> {
 
 #[tauri::command(async)]
 fn temp_files(app: State<App>, delete: bool) -> Res<system::TempReport> {
-    let report = system::clean_temp(&std::env::temp_dir(), Duration::from_secs(24 * 3600), delete);
+    // An unreadable temp folder surfaces as an error instead of "0 files".
+    let report = system::clean_temp(&std::env::temp_dir(), Duration::from_secs(24 * 3600), delete).map_err(err)?;
     if delete {
         app.journal()?
             .log(&format!(
@@ -615,8 +711,25 @@ fn main() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
+            // Narrow the journal's folder to this user, Administrators and
+            // SYSTEM before the database exists; the file inherits that and
+            // is then restricted explicitly as well. Failures are logged,
+            // never fatal — row signing and target validation hold either way.
+            let dir_acl = system::restrict_to_admins(&dir);
+            let db = dir.join("kone.db");
+            let journal = Journal::open(&db)?;
+            let file_acl = system::restrict_to_admins(&db);
+            let perms = match (&dir_acl, &file_acl) {
+                (Ok(()), Ok(())) => "restricted to this user, Administrators and SYSTEM".to_string(),
+                (a, b) => format!(
+                    "could not be fully applied (folder: {}; file: {})",
+                    a.as_ref().err().map_or_else(|| "ok".into(), ToString::to_string),
+                    b.as_ref().err().map_or_else(|| "ok".into(), ToString::to_string),
+                ),
+            };
+            journal.log(&format!("Journal permissions: {perms}"))?;
             app.manage(App {
-                journal: Mutex::new(Journal::open(&dir.join("kone.db"))?),
+                journal: Mutex::new(journal),
                 sys: Mutex::new(sysinfo::System::new()),
             });
             Ok(())
@@ -639,11 +752,14 @@ fn main() {
             restore_point,
             startup_apps,
             set_startup,
+            startup_folder_apps,
+            disable_startup_folder,
             list_games,
             add_game,
             apply_profile,
             launch_game,
             ping,
+            lookup,
             dns_bench,
             set_dns,
             processes,

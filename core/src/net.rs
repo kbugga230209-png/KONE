@@ -2,7 +2,7 @@
 use crate::system::{powershell_json, run_any};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Serialize)]
@@ -68,6 +68,27 @@ pub fn ping(host: &str, count: u32) -> Result<Stats> {
     Ok(stats(count, &times))
 }
 
+/// Times real system name resolution — the DNS step every game and browser
+/// runs before connecting, deliberately separate from ICMP ping. Three
+/// samples; an unresolvable name is an error, not packet loss.
+pub fn lookup(domain: &str) -> Result<Stats> {
+    if domain.is_empty() || !domain.chars().all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c)) {
+        bail!("Invalid host name");
+    }
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let start = Instant::now();
+        let addrs: Vec<_> = (domain, 0u16).to_socket_addrs()?.collect();
+        if !addrs.is_empty() {
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    if times.is_empty() {
+        bail!("Could not resolve {domain}");
+    }
+    Ok(stats(3, &times))
+}
+
 fn dns_query(domain: &str, id: u16) -> Vec<u8> {
     let mut p = id.to_be_bytes().to_vec();
     p.extend([1, 0, 0, 1, 0, 0, 0, 0, 0, 0]); // recursion desired, one question
@@ -111,12 +132,19 @@ pub fn dns_test(server: SocketAddr) -> Result<Stats> {
 }
 
 pub fn adapters() -> Result<serde_json::Value> {
+    // An adapter can exist without an IPv4 interface (or without any IP
+    // configuration at all); Get-NetIPConfiguration then throws from inside
+    // its module, which -ErrorAction SilentlyContinue does not suppress.
+    // Each optional query is guarded so one odd adapter cannot fail the list.
     powershell_json(
         "@(Get-NetAdapter -Physical | ForEach-Object { \
-           $c = Get-NetIPConfiguration -InterfaceIndex $_.ifIndex -ErrorAction SilentlyContinue; \
+           $idx = $_.ifIndex; $c = $null; \
+           try { $c = Get-NetIPConfiguration -InterfaceIndex $idx -ErrorAction Stop } catch {}; \
+           $gw = $null; if ($c) { $gw = $c.IPv4DefaultGateway.NextHop }; \
+           $dns = @(); \
+           try { $dns = @((Get-DnsClientServerAddress -InterfaceIndex $idx -AddressFamily IPv4).ServerAddresses) } catch {}; \
            [pscustomobject]@{ name=$_.Name; description=$_.InterfaceDescription; status=\"$($_.Status)\"; speed=$_.LinkSpeed; \
-             guid=\"$($_.InterfaceGuid)\".Trim('{}'); gateway=$c.IPv4DefaultGateway.NextHop; \
-             dns=@((Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4).ServerAddresses) } })",
+             guid=\"$($_.InterfaceGuid)\".Trim('{}'); gateway=$gw; dns=$dns } })",
     )
 }
 
@@ -141,6 +169,15 @@ mod tests {
     fn dns_list_rejects_injection() {
         assert_eq!(parse_dns_list("1.1.1.1, 8.8.8.8").unwrap().len(), 2);
         assert!(parse_dns_list("1.1.1.1'; calc; '").is_err());
+    }
+
+    #[test]
+    fn lookup_times_name_resolution_not_icmp() {
+        // localhost resolves from the hosts file: no network needed.
+        let s = lookup("localhost").unwrap();
+        assert_eq!(s.received, 3);
+        assert!(s.avg_ms.is_some());
+        assert!(lookup("").is_err());
     }
 
     #[test]

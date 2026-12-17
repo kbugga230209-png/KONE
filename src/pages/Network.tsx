@@ -7,6 +7,11 @@ type Dns = { name: string; ip: string; stats?: Stats; error?: string };
 const line = (s: Stats) =>
   `avg ${num(s.avg_ms, " ms", 1)} · min ${num(s.min_ms, " ms")} · max ${num(s.max_ms, " ms")} · jitter ${num(s.jitter_ms, " ms", 1)} · loss ${num(s.loss_pct, "%")}`;
 
+/// DNS results are lookup times, not packet movement: no jitter, and a
+/// "failed" count instead of packet loss.
+const dnsLine = (s: Stats) =>
+  `avg ${num(s.avg_ms, " ms", 1)} · min ${num(s.min_ms, " ms")} · max ${num(s.max_ms, " ms")} · failed ${s.sent - s.received}`;
+
 export default function Network() {
   const adapters = useLoad<Adapter[]>("adapters");
   const [host, setHost] = useState("1.1.1.1");
@@ -32,17 +37,28 @@ export default function Network() {
     run(async () => {
       const gateway = adapters.data?.find((a) => a.status === "Up" && a.gateway)?.gateway;
       const out: string[] = [];
-      for (const [label, target] of [
-        ["Router", gateway],
-        ["Internet", "1.1.1.1"],
-        ["Name lookup", "example.com"],
-      ]) {
+      // Router and Internet are ICMP; name lookup is DNS on purpose, so a
+      // failure names the layer that actually failed. Each step stands alone.
+      const steps: [string, string | undefined, "icmp" | "dns"][] = [
+        ["Router", gateway, "icmp"],
+        ["Internet", "1.1.1.1", "icmp"],
+        ["Name lookup", "example.com", "dns"],
+      ];
+      for (const [label, target, layer] of steps) {
         if (!target) {
           out.push(`${label}: no gateway found`);
           continue;
         }
-        const s = await invoke<Stats>("ping", { host: target, count: 4 });
-        out.push(`${label} (${target}): ${s.received ? line(s) : "no reply"}`);
+        try {
+          const s =
+            layer === "dns"
+              ? await invoke<Stats>("lookup", { domain: target })
+              : await invoke<Stats>("ping", { host: target, count: 4 });
+          const shown = layer === "dns" ? dnsLine(s) : line(s);
+          out.push(`${label} (${target}): ${s.received ? shown : "no reply"}`);
+        } catch (e) {
+          out.push(`${label} (${target}): ${String(e)}`);
+        }
       }
       setDiag(out);
     });
@@ -103,7 +119,7 @@ export default function Network() {
         <Status empty={dns ? undefined : "Not tested yet"} />
         {dns?.map((d) => (
           <div key={d.name} className="border-t border-line py-1">
-            {d.name} <span className="text-mute">{d.ip}</span>: {d.stats ? line(d.stats) : d.error}
+            {d.name} <span className="text-mute">{d.ip}</span>: {d.stats ? dnsLine(d.stats) : d.error}
           </div>
         ))}
       </Panel>

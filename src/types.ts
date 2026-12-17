@@ -19,7 +19,8 @@ export type Target =
   | { Reg: { hive: string; path: string; name: string } }
   | "PowerPlan"
   | { PowerSetting: { scheme: string; sub: string; setting: string } }
-  | { Dns: { guid: string } };
+  | { Dns: { guid: string } }
+  | { File: { path: string } };
 export type Change = { target: Target; before: Value; after: Value };
 export type Tweak = {
   id: string;
@@ -55,7 +56,7 @@ export type Stats = {
   jitter_ms?: number;
 };
 export type Game = { name: string; source: string; dir: string; exe?: string; launch?: string; tip?: string };
-export type Profile = { exe: string; high_gpu: boolean; tweaks: string[] };
+export type Profile = { exe: string; high_gpu: boolean };
 export type Process = {
   pid: number;
   name: string;

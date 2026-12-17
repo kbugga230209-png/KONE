@@ -29,12 +29,50 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
       - run: npm run build
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace -- --nocapture
+      - name: Refresh Cargo.lock after manifest changes
+        shell: bash
+        run: |
+          if ! cargo metadata --format-version 1 > /dev/null 2> meta.log; then
+            bash .github/report.sh meta.log "cargo metadata (lockfile resolution)"
+            exit 1
+          fi
+          git diff -- Cargo.lock > lock.diff
+          bash .github/report.sh lock.diff "Cargo.lock refresh: apply this diff to the repo" notice
+      - name: cargo fmt
+        shell: bash
+        run: cargo fmt --all --check 2>&1 | tee fmt.log
+      - name: Report fmt failure
+        if: failure()
+        shell: bash
+        run: bash .github/report.sh fmt.log "cargo fmt"
+      - name: cargo clippy
+        shell: bash
+        run: cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tee clippy.log
+      - name: Report clippy failure
+        if: failure()
+        shell: bash
+        run: bash .github/report.sh clippy.log "cargo clippy"
+      - name: cargo test
+        shell: bash
+        run: cargo test --workspace -- --nocapture 2>&1 | tee test.log
+      - name: Report test failure
+        if: failure()
+        shell: bash
+        run: bash .github/report.sh test.log "cargo test"
       - name: Apply and roll back every change on the real runner
-        run: cargo test -p kone-core --test windows -- --ignored --nocapture
-      - run: npx tauri build
+        shell: bash
+        run: cargo test -p kone-core --test windows -- --ignored --nocapture 2>&1 | tee windows-test.log
+      - name: Report Windows round-trip failure
+        if: failure()
+        shell: bash
+        run: bash .github/report.sh windows-test.log "Windows round-trip test"
+      - name: npx tauri build
+        shell: bash
+        run: npx tauri build 2>&1 | tee tauri-build.log
+      - name: Report build failure
+        if: failure()
+        shell: bash
+        run: bash .github/report.sh tauri-build.log "tauri build"
       - name: Smoke test - the app starts and stays up
         shell: pwsh
         run: |
@@ -50,5 +88,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Audit the same dependency set the Windows job builds: refresh the
+      # lockfile from the manifest first, so new crates are covered too.
+      - name: Refresh Cargo.lock after manifest changes
+        shell: bash
+        run: |
+          if ! cargo metadata --format-version 1 > /dev/null 2> meta.log; then
+            bash .github/report.sh meta.log "cargo metadata (lockfile resolution)"
+            exit 1
+          fi
       - run: cargo install cargo-audit --locked
-      - run: cargo audit
+      - name: cargo audit
+        shell: bash
+        run: cargo audit 2>&1 | tee audit.log
+      - name: Report audit failure
+        if: failure()
+        shell: bash
+        run: bash .github/report.sh audit.log "cargo audit"
